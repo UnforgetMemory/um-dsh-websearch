@@ -1,0 +1,9 @@
+{
+	"embeddedLanguageFormatting": "off",
+	"endOfLine": "lf",
+	"printWidth": 120,
+	"semi": true,
+	"singleQuote": false,
+	"trailingComma": "all",
+	"useTabs": true
+}

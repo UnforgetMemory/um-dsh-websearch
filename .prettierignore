@@ -1,0 +1,10 @@
+node_modules/
+.um.agents/
+test-results/
+tests/visual/fixtures/
+tests/visual.spec.mjs-snapshots/
+pnpm-lock.yaml
+README*.md
+CHANGELOG.md
+Hero.png
+assets/
