@@ -7,6 +7,381 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
+### Added
+
+- **Bounded concurrent fan-out.** `concurrency` now caps in-flight sources
+  instead of dispatching every enabled source at once.
+- **Pinned formatter tooling.** Prettier 3.8.5, repository configuration,
+  ignore rules, and `format` / `format:check` scripts.
+
+### Fixed
+
+- **Partial fan-out answers are never cached.** A soft-deadline merge now
+  reports `truncated: true` and skips the result cache.
+- **Caller cancellation settles promptly** even when a transport ignores its
+  abort signal.
+- **Cache invalidation is fenced from in-flight searches**, and credential
+  reference updates invalidate cached results.
+- **Runtime provider parameters are deep-copied**, so mutating resolved
+  options cannot mutate the live section or built-in defaults.
+- **Settings edits cannot be lost during an asynchronous save**, and stale
+  credential drafts for externally removed references are refused.
+- **Invalid typed provider parameters are rejected before the wire** instead
+  of being saved as strings.
+- **Provider action names include the provider**, so repeated move and
+  configure controls are distinguishable.
+- **Version updates are preflighted before any file is written.**
+
+### Changed
+
+- Target the DSH 0.3.0-rc.4 family and sync the support window, READMEs,
+  ADRs, hardcode index, and test counts.
+
+### Security
+
+- Reject unsafe endpoint schemes and literal loopback, private, link-local,
+  metadata, and IPv4-mapped addresses; anonymous MCP requests do not follow
+  redirects.
+
+### Tests
+
+- 218 node:test cases and 16 Playwright cases, including endpoint, bounded
+  concurrency, partial-cache, cancellation, cache-generation, deep-copy,
+  save-race, and invalid-parameter regressions.
+
+## [0.8.4] - 2026-12-21
+
+### Added
+
+- **A per-source ceiling (`sourceTimeoutSeconds`, default 5 minutes).** ADR-0012
+  bounded the whole search but explicitly left the per-attempt case open, so one
+  wedged upstream (a stalled socket, a hung MCP session) could still sit until the
+  host's own budget expired. Each attempt now has its own ceiling, configurable
+  from 10 to 3600 seconds and visible on the settings card as "Max wait per
+  source". The default is deliberately far above the host's 60 s `web_search`
+  budget: the ceiling exists to bound a genuinely frozen endpoint, not to police
+  normal latency, and a deployment that raises the host budget should not be
+  countermanded by a low plugin cap. A hand-edited out-of-range value clamps to
+  the documented bounds when the section resolves (matching `ttlSeconds` /
+  `concurrency`) instead of failing the whole resolve; the settings card refuses
+  the same value before it reaches the wire, so the clamp is only a
+  defence-in-depth path for values that bypass the card.
+
+### Fixed
+
+- **The ceiling is enforced by racing, not by handing down a signal.** The first
+  implementation only composed `AbortSignal.timeout()` with the caller's signal
+  and passed it down — measured: an attempt against a transport that ignores the
+  signal still hung forever, because an `AbortSignal` is a notification and never
+  forces a promise to settle. The attempt is now raced against its own timer, so
+  a timeout fires regardless of whether the transport cooperates
+- **An abandoned attempt no longer keeps the process alive.** `AbortSignal.timeout()`
+  carries an uncleatable internal timer: a search that settled in 60 ms left the
+  process running for the full **300 s** ceiling (measured `duration_ms: 300207`).
+  The ceiling is now an owned `AbortController` plus a clearable timer, cleared in
+  `finally` and additionally `unref`'d as defence in depth — the same search now
+  lets the process exit in **196 ms**
+- **A timed-out source degrades the chain instead of ending the search.** The
+  ceiling's error was a bare `WEB_ABORTED` with no `_degradable` flag, which
+  `searchSequential` treats as terminal: a paid tier that hung threw away a
+  healthy free tier, and a hung provider never gave the next provider its turn
+  (measured: one fetch, then `WEB_ABORTED`). A timeout is now marked degradable,
+  so it means "this attempt is hopeless, try the next" — while the caller's
+  cancel stays terminal, because that one means "stop the whole search"
+- **A truncated concurrent result is no longer cached.** `search()` only refused
+  to cache a *caller*-cancelled result, but a per-source timeout aborts the
+  attempt's own controller, so the caller's signal stayed clean and a fan-out
+  that dropped a source cached the short answer for the whole TTL (measured: the
+  follow-up search made zero requests). A concurrent search that lost a source to
+  the ceiling now skips the cache
+- **Every timed-out source is named.** With all concurrent sources timing out,
+  only the first one reached the message ("Exa did not answer within 60ms"),
+  hiding that Parallel had been tried too. They are now combined like the
+  non-timeout path already did
+- **The timeout message reports the span that elapsed**, not the configured one:
+  a ceiling shortened to 40 ms no longer claims "did not answer within 300s"
+- **An out-of-range source timeout is refused on the card** instead of crossing
+  the wire and coming back as the generic `saveFailed`, which names neither the
+  field nor its range. `concurrency` already had this guard; the new field and
+  the cache TTL now have it too
+- **Removed dead code left by the concurrency rewrite** (`runPool`, an unused
+  `clearDeadline`) and corrected two comments that described behaviour the code
+  does not have: a "first-good-wins" fan-out (ADR-0012 D1 explicitly rejected
+  that design) and a timeout being "no provider blamed"
+
+### Tests
+
+- 207 node:test cases (up from 196): a truncated attempt reporting `WEB_ABORTED`
+  with a message naming the cause, the 5-minute default with its clamping bounds,
+  a settled attempt leaving no lingering timer, a timed-out tier degrading to the
+  next one, a timed-out provider yielding to the next provider, a truncated
+  concurrent result staying out of the cache, every timed-out source being named,
+  and the card refusing an out-of-range source timeout before the wire. The whole
+  suite finishes in about 1.2 s.
+## [0.8.3] - 2026-12-21
+
+Closes the two defects ADR-0011 recorded as "known, not fixed".
+
+### Fixed
+
+- **A hung source can no longer hold a completed result hostage.** The pool settled
+  as a whole, so one endpoint that never answered left a finished sibling
+  undelivered indefinitely — measured: still hanging at 800 ms with no timeout
+  anywhere to bound it, and a merely slow source (5 s) cost **15 s** of wall clock
+  while a fast source had already produced results. A concurrent search now runs
+  under a shared soft deadline (`10 s`, inside the host's 60 s `web_search`
+  budget): whatever has arrived is merged and served, and the stragglers finish
+  unawaited with their rejections contained. The deadline only fires once at least
+  one source has answered, so a genuinely slow-but-working deployment still
+  completes, and it stays a MERGE — sources that answer in time still contribute
+  (a first-good-wins version was implemented, broke seven merge tests, and was
+  discarded)
+- **`params` edits preserve their original type.** The control stringified every
+  value, so `true` rendered as `"true"` and `{lang:"en"}` as `"[object Object]"`,
+  and editing wrote the string back — `params` is `z.dict(z.any())`, so the Host
+  stored the mangled value without complaint. Scalars now print as-is and
+  structure prints as JSON; an edit is read back as the type the value already
+  had (number / boolean / structure), and text that cannot be read as that shape
+  is kept verbatim for the corrupt-draft guard to refuse instead of being silently
+  coerced
+
+### Tests
+
+- 196 node:test cases (up from 193): the hung-source deadline, a slow-but-in-time
+  source still merging, and the `params` type round-trip. The deadline and the
+  `params` rendering were both confirmed RED by injecting the defect.
+## [0.8.2] - 2026-12-21
+
+A full-depth review (reading every line of `lib/`, not just the diff) found eight
+more defects in code whose tests were already green.
+
+### Fixed
+
+- **The card can no longer accept a save the Host will reject.** `defaultProvider`
+  was trimmed by the client but not by the Host, so `"exa "` passed client
+  validation and then threw `does not name a configured provider` on the Host —
+  surfacing as a generic `saveFailed`. The runtime resolver did not trim either,
+  so the same value silently fell through to the first provider. Both Host sites
+  now trim, matching the client
+- **`primaryTier` no longer flips when a provider is edited.** The Host reads
+  `=== "paid" ? "paid" : "free"` (with a `"free"` schema default) while the card
+  read `=== "free" ? "free" : "paid"`, so any stored non-canonical value rendered
+  as "paid" while the Host served "free" — and every provider edit re-serialises
+  the whole list, making one save enough to flip it permanently
+- **An abort-truncated concurrent result is never cached.** Returning the sources
+  collected so far is correct (ADR-0009 D4), but those sources were never checked
+  against the ones still in flight; caching them pinned a partial answer for the
+  entire TTL, and a later uncancelled caller got a cache hit instead of a search
+- **A client HTTP status no longer degrades on the anonymous path.**
+  `markDegradable` is now the single classifier: given a non-degradable status it
+  returns the error untouched. Before, the MCP paths marked every failure
+  degradable without consulting the status — measured 400/404/422 all switching
+  providers, contradicting the README's "client 4xx never falls back" rule that
+  the paid REST path already honoured
+- **A key saved during an in-flight credential probe is now probed again.** The
+  single-flight pass merged the request but had read the pre-change snapshot, so
+  the new key was never re-probed, `ready()` stayed false, and the `web_search`
+  tool never appeared. A dirty bit schedules exactly one trailing pass
+- **An unanswered credential reference reads as unknown, not as "Not
+  configured".** A failed or slow `describe` collapsed to `configured: false`
+  with a writable input, which invited overwriting a key that is already stored.
+  Unknown references now show "Checking…" and lock the field until an answer
+  arrives
+- **Two classes of unhandled rejection are gone.** `abortable()` left the
+  abandoned operation's late rejection unconsumed (a host crash under
+  `--unhandled-rejections=strict`), and four `void prime()` /
+  `void migrateUmwsCredentials()` call sites discarded a promise that can reject
+
+### Changed
+
+- The `enabled` draft now trims before its blank check, matching the other three
+  write-only controls; editing a field clears a stale validation banner; and the
+  never-referenced `description` copy key is gone
+
+### Tests
+
+- 193 node:test cases (up from 187). Six new regressions — the trim contract, the
+  uncached abort, the 404 no-degrade, the trailing probe, the unknown badge, and
+  the `primaryTier` normalisation — four of which were confirmed RED by injecting
+  the defect they guard. Known gap recorded in ADR-0011: a hung source still holds
+  the whole concurrent search open, because no per-attempt timeout exists yet
+
+## [0.8.1] - 2026-12-20
+
+### Changed
+
+- **The result cache hands back a cheaper, safer copy.** `cloneResult` replaced
+  its `JSON.parse(JSON.stringify(...))` round-trip with a field-by-field shallow
+  copy over the fixed result shape: measured **8.4 µs → 0.29 µs** for a
+  10-source result (≈29×), and `structuredClone` was benchmarked at 9.2 µs so it
+  was not an option. Every result mapper builds optional fields through
+  conditional spreads, so `undefined` never appears as an own property and the
+  two copies are equivalent; the copy stays field-by-field so a future field
+  cannot be silently dropped the way a JSON boundary would drop it
+- **The slot registration no longer carries an inert `order`.** `ui-slots` sorts
+  by `order` only for `list`/`hoc` occupants, and `plugins.row.config` is
+  `keyed`, so `order: 60` changed nothing while implying a priority this plugin
+  does not have. The option and its now-dead `ORDER` constant are gone
+- **`@playwright/test` upgraded 1.62.1 → 1.66.1** (with the matching Chromium
+  build). All 16 visual cases pass and **the pixel baselines needed no
+  re-shoot** — rendering is identical. The DSH dependency family stays at
+  0.3.0-rc.4: that is still npm's `next` tag, and `cordis` 4.2.1 /
+  `schemastery` 3.20.1 are already `latest`
+
+### Fixed
+
+- **Credential reads for an oversized configuration no longer serialise.** The
+  64-reference batches now dispatch concurrently instead of one round trip after
+  another (measured 115 ms → 30 ms for four batches), and each batch still
+  settles independently: one rejection leaves only its own references unknown
+  while the others publish their answers
+
+- **More than 64 credential references no longer blank every key badge.**
+  `MAX_DESCRIBE_REFS = 64` is a hard schema bound on the settings controller's
+  `describe` input, and an oversized batch is rejected **wholesale**, so one
+  over-limit request turned every badge into "Not configured". Reads now go out
+  in batches of 64 and merge their answers; a failed batch leaves only its own
+  references unknown while the rest still resolve
+
+### Tests
+
+- 187 node:test cases. The cache-detachment case now also proves the container
+  is isolated (pushing onto a returned array cannot grow the stored entry, a
+  mutated `truncated` flag does not stick, successive hits share no source
+  object) and the describe batching has its own 70-reference regression plus a 130-reference
+  case that proves the batches overlap and that one failed batch does not hide the
+  rest. Both
+  were verified RED by injecting the defect they guard against
+
+## [0.8.0] - 2026-12-20
+
+### Fixed
+
+- **BREAKING: the pre-persist config validation actually runs on DSH 0.3.x
+  now.** The `internal/config` waterfall changed shape between cordis 4.0.5 and
+  4.2.1: 4.0.5 dispatches `waterfall(fiber, "internal/config", config, next)` so
+  a listener sees the fiber as `this`, while 4.2.1 dispatches
+  `waterfall("internal/config", fiber, next)` so `this` is `undefined` and the
+  fiber arrives as the first argument. The listener scoped itself with
+  `this?.runtime`, so on every 0.3 host the guard never matched, the listener
+  bailed out through `next()` untouched, and the cross-field invariants
+  (duplicate provider ids, a `defaultProvider` naming no provider) were
+  **silently unenforced** — no error, no warning, just no validation. The
+  listener now recognizes the fiber under either convention and reads the
+  candidate through `next()`, which is the innermost `() => config` in both. A
+  regression test drives both call shapes plus a foreign row and asserts the
+  wire scope stays exact (own row validated once, every other row zero)
+- **A concurrent search no longer throws away results it already collected.**
+  `searchConcurrent` re-threw `WEB_ABORTED` if ANY source aborted, discarding
+  the successes before they could be merged — and the host aborts at its 60s
+  `web_search` budget, exactly when a completed answer matters most. Successful
+  results are now served; the abort surfaces only when nothing came back
+- **The DeepSeek Official provider reports itself available again.** The
+  official `DeepSeekSearchProvider` requires a positive `maxTokens` in
+  `available()`, sends `max_tokens: options.maxTokens` in the request body, and
+  sets `anthropic-version: options.apiVersion` on every call — but the umbrella
+  passed neither, so `max_tokens` was `undefined`, the version header went
+  missing, and `available()` answered **false** for every DeepSeek row (measured:
+  `before: false`, `after: true`). Its own defaults (`2023-06-01` / `4096`) are
+  now supplied explicitly and remain overridable through provider `params`
+- **The support window no longer admits 0.4.0 prereleases.** The host preflight
+  compares with `includePrerelease: true`, so a bare `<0.4.0` upper bound also
+  matched `0.4.0-rc.1` and `0.4.0-rc.9` — the next family's prereleases would
+  have loaded as "compatible" without ever being audited (this is the same
+  mechanism that let the old `>=0.2.0-rc.1 <0.3.0` window accept
+  `0.3.0-rc.4`, just pointed the other way). Every range now ends in
+  `<0.4.0-0`, which admits `0.3.0`, `0.3.1`, and `0.3.0-rc.4` while excluding
+  the whole 0.4.0 prerelease line
+
+### Changed
+
+- **BREAKING: the support window moves to DSH 0.3.0-rc.4** (ADR-0009 D1).
+  `engines.dsh` and every `@deepseek-ai/dsh-*` peer are now
+  `>=0.3.0-rc.4 <0.4.0-0`, cordis `>=4.2.1 <5`, schemastery `>=3.20.1 <4`;
+  devDependencies, the `pnpm-workspace.yaml` overrides and the release-age
+  whitelist follow the same family. 0.2.x hosts are no longer supported — stay
+  on 0.7.1 for those. The old `>=0.2.0-rc.1 <0.3.0` window did not actually
+  reject `0.3.0-rc.4` (the preflight compares with `includePrerelease: true`),
+  which is why the plugin loaded while the validation above was dead; it would
+  however have rejected the 0.3.0 **stable** release outright
+- **Concurrent searches fan out across providers and tiers, one key per paid
+  tier** (ADR-0009 D3). The fan-out was the full provider × tier × key product:
+  two sources with eight keys produced **18 upstream requests for one
+  `web_search`**, ten of them queued behind the pool limit. Every key of one
+  provider reaches the same endpoint with the same body, so the extra keys added
+  billed requests and tail latency without adding result diversity. One provider
+  × one tier is now one source; the remaining keys stay available to the
+  sequential fallback chain, and `keysStrategy: random` still works because the
+  first key of that strategy is already a per-search shuffle
+- **The result cache evicts by least recently USED, not least recently
+  inserted** (ADR-0009 D6). Map iteration order is insertion order, and a hit
+  did not refresh it, so a hot query inserted early was evicted while colder,
+  newer entries survived. `cacheHit()` deletes and re-inserts on a hit, drops
+  expired entries on read, and `cachePut()` sweeps expired entries before
+  enforcing the cap
+- **The cache fingerprint carries only the scalars a request builder reads**
+  (ADR-0009 D7). `params` is a free-form dictionary, so serialising it whole let
+  an oversized value written by someone else inflate every lookup; it is now
+  projected to named scalars in sorted order, and nested values — which no
+  builder consumes — no longer reset the cache
+- **`prime()` probes credentials concurrently and shares one pass across
+  overlapping calls** (ADR-0009 D5). It ran a serial double loop and had no
+  in-flight guard, while being fired on activation, on every settings save, and
+  on every credential update: four overlapping calls performed 32 store
+  resolves. A single-flight promise collapses them into one pass, and the pass
+  itself runs every reference in parallel
+- **`hasPristineProviders` compares field by field** instead of serialising both
+  lists. It runs on every `resolveOptions()`, so a migrated section no longer
+  pays a full `JSON.stringify` on every availability check and search
+
+### Added
+
+- **`ready()` and provider metadata for the 0.3.0 seams.** DSH 0.3.0 registers
+  the `web_search` tool only while `ctx.web.searchReady(provider)` is true, and
+  a provider without `ready()` counts as ready — so the tool was offered even
+  with no usable source and failed only on call. The umbrella now answers
+  `ready()` with the same local, network-free answer as `available()`. The same
+  release adds the `title` and bilingual `description` that 0.3.0's provider
+  pickers render through `listProviders()`, so the "Web search and fetch"
+  settings page shows what this provider is instead of a bare id
+- **A regrouped, token-driven settings card** (ADR-0009 D8). The form now splits
+  into a "Behaviour" group (master switch, default provider, concurrency, cache)
+  and a "Providers" group, each framed with `--dsw-alias-border-l2` over
+  `--dsw-alias-bg-layer-2`; provider rows became individual cards over
+  `--dsw-alias-bg-layer-1` with a one-line endpoint summary (host only), so the
+  collapsed list answers "what will serve a search?" without opening the details
+- **Hint text follows the host's text-scale axis.** `HINT` moved from
+  `12px/18px` to `0.75rem` with a unitless `lineHeight`, so it grows with the
+  OS/Settings text scale instead of staying fixed while the primitive rows
+  beside it resize
+- **The validation banner is a live region.** It renders only after a refused
+  save, so a `role="alert"` container is what announces it to assistive tech
+  rather than leaving it a silent visual change
+- **The provider details modal mounts only while open and focuses its content.**
+  The primitives render nothing when closed, so an always-mounted modal still
+  built that whole subtree on every card render; it is now conditional and
+  carries `data-modal-autofocus` so focus lands in the details instead of the
+  first tabbable control. That anchor also needs `tabIndex={-1}`: the modal layer
+  focuses it with `focusWithoutRing()`, and a plain `div` silently refuses
+  focus, which would drop the caret to `BODY` and out of the dialog entirely —
+  the attribute alone is worse than nothing, because it skips the
+  first-tabbable fallback too
+- `.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md` records the
+  decisions, the measured evidence, and the remaining verification gap
+
+### Tests
+
+- 185 node:test cases (up from 175), including the two waterfall call shapes,
+  foreign-row pass-through, LRU eviction of a touched hot entry, the expired
+  sweep on write, `prime()` single-flight, a completed source surviving an abort
+  elsewhere, and the DeepSeek wrapper receiving its `apiVersion`/`maxTokens`. The pre-write review added
+  two more: the cache TTL stays editable while the cache is off, and the details
+  modal body carries `tabIndex={-1}` so the modal layer's autofocus actually
+  lands on it instead of falling through to `BODY`. The Playwright case count is
+  unchanged at 16, but three pixel baselines were re-shot for the regrouped card
+
 ## [0.7.1] - 2026-10-18
 
 ### Fixed
