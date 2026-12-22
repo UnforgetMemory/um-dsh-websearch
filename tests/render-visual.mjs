@@ -43,31 +43,47 @@ const snapshot = {
 		enabled: false,
 		defaultProvider: "exa",
 		concurrency: 1,
+		sourceTimeoutSeconds: 300,
 		cache: { enabled: true, ttlSeconds: 120 },
 		providers: [
 			{
-				id: "exa", name: "Exa", enabled: true, primaryTier: "paid",
+				id: "exa",
+				name: "Exa",
+				enabled: true,
+				primaryTier: "paid",
 				paid: { enabled: true, baseURL: "https://api.exa.ai" },
 				free: { enabled: false, baseURL: "https://mcp.exa.ai/mcp" },
 				keys: [{ ref: "UM_WS_EXA_API_KEY", enabled: true, allowFreeToPaid: true, allowPaidToFree: false }],
-				keysStrategy: "ordered", numResults: 5, params: { searchType: "auto" }
+				keysStrategy: "ordered",
+				numResults: 5,
+				params: { searchType: "auto" },
 			},
 			{
-				id: "parallel", name: "Parallel", enabled: true, primaryTier: "free",
+				id: "parallel",
+				name: "Parallel",
+				enabled: true,
+				primaryTier: "free",
 				paid: { enabled: false, baseURL: "https://api.parallel.ai" },
 				free: { enabled: true, baseURL: "https://search.parallel.ai/mcp" },
 				keys: [{ ref: "UM_WS_PARALLEL_API_KEY", enabled: true, allowFreeToPaid: false, allowPaidToFree: true }],
-				keysStrategy: "ordered", numResults: 10, params: { mode: "fast" }
+				keysStrategy: "ordered",
+				numResults: 10,
+				params: { mode: "fast" },
 			},
 			{
-				id: "deepseek", name: "DeepSeek Official", enabled: false, primaryTier: "paid",
+				id: "deepseek",
+				name: "DeepSeek Official",
+				enabled: false,
+				primaryTier: "paid",
 				paid: { enabled: false, baseURL: "https://api.deepseek.com/anthropic/v1" },
 				free: { enabled: false, baseURL: "" },
 				keys: [{ ref: "UM_WS_DEEPSEEK_API_KEY", enabled: true, allowFreeToPaid: false, allowPaidToFree: false }],
-				keysStrategy: "ordered", numResults: 5, params: { model: "deepseek-v4-flash" }
-			}
-		]
-	}
+				keysStrategy: "ordered",
+				numResults: 5,
+				params: { model: "deepseek-v4-flash" },
+			},
+		],
+	},
 };
 
 const html = `<!doctype html>
@@ -635,7 +651,7 @@ var describeCalls = [];
 var credentials = ${JSON.stringify({
 	UM_WS_EXA_API_KEY: "sk-stored-exa",
 	UM_WS_PARALLEL_API_KEY: "sk-stored-parallel",
-	UM_WS_DEEPSEEK_API_KEY: "sk-stored-deepseek"
+	UM_WS_DEEPSEEK_API_KEY: "sk-stored-deepseek",
 })};
 var readonlyRefs = [];
 var rejectMutations = false;
