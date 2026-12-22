@@ -18,10 +18,10 @@ import { readFileSync } from "node:fs";
  * its two field specs): the real one cannot be imported here because the
  * published bundle imports CSS modules and `@deepseek-ai/dsh-client-store`,
  * neither of which resolves outside a browser bundle. The copy below mirrors
- * `@deepseek-ai/dsh-client-ui-primitives@0.2.1-rc.2` `lib/index.js:7234-7523`
- * line for line, because the card's staged-draft semantics (one `mutate` for
- * every scalar op, blank write-only drafts dropped, the staged baseline as the
- * revision fence) ARE what these tests assert.
+ * the published `@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.4` form-model
+ * contract as a test-only mirror contract, because the card's staged-draft
+ * semantics (one `mutate` for every scalar op, blank write-only drafts dropped,
+ * the staged baseline as the revision fence) ARE what these tests assert.
  */
 
 // ---- Minimal React stub: enough surface for one real component call per frame. ----
@@ -50,9 +50,12 @@ const React = {
 	useState(init) {
 		const i = frame.idx++;
 		if (!(i in frame.states)) frame.states[i] = typeof init === "function" ? init() : init;
-		return [frame.states[i], (next) => {
-			frame.states[i] = typeof next === "function" ? next(frame.states[i]) : next;
-		}];
+		return [
+			frame.states[i],
+			(next) => {
+				frame.states[i] = typeof next === "function" ? next(frame.states[i]) : next;
+			},
+		];
 	},
 	useEffect(fn) {
 		frame.effects.push(fn);
@@ -64,12 +67,12 @@ const React = {
 	},
 	useSyncExternalStore(_subscribe, getSnapshot) {
 		return getSnapshot();
-	}
+	},
 };
 const jsxRuntime = {
 	Fragment: React.Fragment,
 	jsx: (type, config, key) => element(type, config, key),
-	jsxs: (type, config, key) => element(type, config, key)
+	jsxs: (type, config, key) => element(type, config, key),
 };
 
 // ---- SettingsFormModel: mirror of the official primitives' form model. ----
@@ -83,7 +86,7 @@ function settingsNumberField(field) {
 			if (trimmed === "") return { kind: "clear" };
 			const parsed = Number(trimmed);
 			return Number.isFinite(parsed) ? { kind: "set", value: parsed } : undefined;
-		}
+		},
 	};
 }
 /** Free-text field spec. Mirrors `settingsTextField` (lib/index.js:7276). */
@@ -94,7 +97,7 @@ function settingsTextField(field) {
 		parse: (text) => {
 			const trimmed = text.trim();
 			return trimmed === "" ? { kind: "clear" } : { kind: "set", value: trimmed };
-		}
+		},
 	};
 }
 /** The snapshot store `bind` publishes through. */
@@ -111,7 +114,7 @@ function createSnapshotStore(initial) {
 		subscribe(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
-		}
+		},
 	};
 }
 /** Staged edits over one scope. Mirrors `SettingsFormModel` (lib/index.js:7296). */
@@ -140,7 +143,7 @@ class SettingsFormModel {
 			dirty: plan.length > 0,
 			invalid: plan.some((item) => item.run === undefined && item.op === undefined),
 			saving: this.saving,
-			failed: this.failed
+			failed: this.failed,
 		};
 	}
 	field(field) {
@@ -164,12 +167,18 @@ class SettingsFormModel {
 				this.baseline = undefined;
 				this.failed = false;
 				this.publish();
-			}
+			},
 		};
 	}
 	async save() {
 		const plan = this.plan();
-		if (!plan.length || this.saving || !this.scope.getSnapshot().writable || plan.some((item) => item.run === undefined && item.op === undefined)) return;
+		if (
+			!plan.length ||
+			this.saving ||
+			!this.scope.getSnapshot().writable ||
+			plan.some((item) => item.run === undefined && item.op === undefined)
+		)
+			return;
 		this.saving = true;
 		this.failed = false;
 		this.publish();
@@ -265,8 +274,8 @@ const Primitives = {
 			props.children,
 			props.state.failed ? host("p", { className: "settingsForm-failed" }, [props.labels.saveFailed]) : null,
 			host("button", { className: "settingsForm-save", disabled: blocked, onClick: props.onSave }, [
-				props.state.saving ? props.labels.saving : props.labels.save
-			])
+				props.state.saving ? props.labels.saving : props.labels.save,
+			]),
 		]);
 	},
 	SettingsValueField(props) {
@@ -275,7 +284,7 @@ const Primitives = {
 			props.label,
 			props.text,
 			props.overridden ? props.resetLabel : null,
-			props.invalid ? props.invalidLabel : props.hint
+			props.invalid ? props.invalidLabel : props.hint,
 		]);
 	},
 	SettingsSecretField(props) {
@@ -318,13 +327,18 @@ const Primitives = {
 	},
 	DisclosureRow(props) {
 		record("DisclosureRow", props);
-		return host("div", { className: "disclosure" }, [props.icon, props.title, props.collapsedContent, props.open ? props.children : null]);
+		return host("div", { className: "disclosure" }, [
+			props.icon,
+			props.title,
+			props.collapsedContent,
+			props.open ? props.children : null,
+		]);
 	},
 	IconApiOutlineRegular: icon("IconApiOutlineRegular"),
 	IconTrashOutlineRegular: icon("IconTrashOutlineRegular"),
 	IconPlusOutlineRegular: icon("IconPlusOutlineRegular"),
 	IconChevronUpOutlineRegular: icon("IconChevronUpOutlineRegular"),
-	IconChevronDownOutlineRegular: icon("IconChevronDownOutlineRegular")
+	IconChevronDownOutlineRegular: icon("IconChevronDownOutlineRegular"),
 };
 
 // ---- Browser globals: the module loader wrapper and a network guard. ----
@@ -336,8 +350,8 @@ const browserWindow = {
 		load(definition) {
 			loads.push(definition);
 			factory = definition.factory;
-		}
-	}
+		},
+	},
 };
 const modules = { react: React, "react/jsx-runtime": jsxRuntime, "@deepseek-ai/dsh-client-ui-primitives": Primitives };
 function requireModule(name) {
@@ -365,38 +379,77 @@ const cardModule = factory(requireModule);
 
 // ---- Fixtures. ----
 const KEY_REF = "UM_WS_EXA_API_KEY";
-const keyRef = (ref, overrides = {}) => ({ ref, enabled: true, allowFreeToPaid: false, allowPaidToFree: false, ...overrides });
+const keyRef = (ref, overrides = {}) => ({
+	ref,
+	enabled: true,
+	allowFreeToPaid: false,
+	allowPaidToFree: false,
+	...overrides,
+});
 const exaProvider = (overrides = {}) => ({
-	id: "exa", name: "Exa", enabled: true, primaryTier: "paid",
+	id: "exa",
+	name: "Exa",
+	enabled: true,
+	primaryTier: "paid",
 	paid: { enabled: true, baseURL: "https://api.exa.ai" },
 	free: { enabled: false, baseURL: "https://mcp.exa.ai/mcp" },
-	keys: [], keysStrategy: "ordered", numResults: 5, params: { searchType: "auto" },
-	...overrides
+	keys: [],
+	keysStrategy: "ordered",
+	numResults: 5,
+	params: { searchType: "auto" },
+	...overrides,
 });
 const parallelProvider = (overrides = {}) => ({
-	id: "parallel", name: "Parallel", enabled: false, primaryTier: "paid",
+	id: "parallel",
+	name: "Parallel",
+	enabled: false,
+	primaryTier: "paid",
 	paid: { enabled: false, baseURL: "https://api.parallel.ai" },
 	free: { enabled: false, baseURL: "https://search.parallel.ai/mcp" },
-	keys: [], keysStrategy: "ordered", numResults: 10, params: { mode: "fast" },
-	...overrides
+	keys: [],
+	keysStrategy: "ordered",
+	numResults: 10,
+	params: { mode: "fast" },
+	...overrides,
 });
 const deepseekProvider = (overrides = {}) => ({
-	id: "deepseek", name: "DeepSeek Official", enabled: false, primaryTier: "paid",
+	id: "deepseek",
+	name: "DeepSeek Official",
+	enabled: false,
+	primaryTier: "paid",
 	paid: { enabled: false, baseURL: "https://api.deepseek.com/anthropic/v1" },
 	free: { enabled: false, baseURL: "" },
-	keys: [], keysStrategy: "ordered", numResults: 5, params: { model: "deepseek-v4-flash" },
-	...overrides
+	keys: [],
+	keysStrategy: "ordered",
+	numResults: 5,
+	params: { model: "deepseek-v4-flash" },
+	...overrides,
 });
 const trio = () => [exaProvider(), parallelProvider(), deepseekProvider()];
 
 /** One scope snapshot: composition base, stored user layer, resolved value. */
 function makeSnapshot({
-	status = "ready", writable = true, revision = 7,
-	enabled = false, defaultProvider = "exa", concurrency = 1,
-	cache = { enabled: false, ttlSeconds: 60 }, providers = trio(),
-	base = { enabled: true }, user = { enabled: false }
+	status = "ready",
+	writable = true,
+	revision = 7,
+	enabled = false,
+	defaultProvider = "exa",
+	concurrency = 1,
+	sourceTimeoutSeconds = 300,
+	cache = { enabled: false, ttlSeconds: 60 },
+	providers = trio(),
+	base = { enabled: true },
+	user = { enabled: false },
 } = {}) {
-	return { status, writable, revision, mode: "host", value: { enabled, defaultProvider, concurrency, cache, providers }, base, user };
+	return {
+		status,
+		writable,
+		revision,
+		mode: "host",
+		value: { enabled, defaultProvider, concurrency, sourceTimeoutSeconds, cache, providers },
+		base,
+		user,
+	};
 }
 /** A snapshot whose exa provider already names one credential reference. */
 const snapshotWithKey = (ref = KEY_REF) =>
@@ -435,6 +488,7 @@ function makeScope(initial, control) {
 		async mutate(ops, expectedRevision) {
 			mutations.push({ ops: structuredClone(ops), expectedRevision });
 			if (control.reject) return false;
+			if (control.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, control.delayMs));
 			snapshot = { ...snapshot, value: applyOps(snapshot.value, ops) };
 			notify();
 			return true;
@@ -444,7 +498,7 @@ function makeScope(initial, control) {
 		},
 		async unset(field) {
 			return scope.mutate([{ op: "unset", path: [field] }], snapshot.revision);
-		}
+		},
 	};
 	return {
 		scope,
@@ -452,19 +506,21 @@ function makeScope(initial, control) {
 		commit(value) {
 			snapshot = { ...snapshot, value, revision: (snapshot.revision ?? 0) + 1 };
 			notify();
-		}
+		},
 	};
 }
 
 // ---- Harness: the five injected services, wired the way the Host wires them. ----
 function makeHarness(options = {}) {
 	const lang = options.lang ?? "en";
-	const control = { reject: options.rejectMutations === true };
+	const control = { reject: options.rejectMutations === true, delayMs: options.mutateDelayMs };
 	const bundles = {};
 	const registerCalls = [];
 	const t = (key, params) => {
 		const text = bundles[cardModule.NS]?.[lang]?.[key] ?? key;
-		return params === undefined ? text : text.replace(/\{(\w+)\}/gu, (match, name) => (params[name] === undefined ? match : String(params[name])));
+		return params === undefined
+			? text
+			: text.replace(/\{(\w+)\}/gu, (match, name) => (params[name] === undefined ? match : String(params[name])));
 	};
 	const locale = {
 		bind: (ns) => {
@@ -478,7 +534,7 @@ function makeHarness(options = {}) {
 			return () => {
 				delete bundles[ns];
 			};
-		}
+		},
 	};
 	const { scope, mutations, commit } = makeScope(options.snapshot ?? makeSnapshot(), control);
 	const getCalls = [];
@@ -512,7 +568,7 @@ function makeHarness(options = {}) {
 					dispose?.();
 				}
 			};
-		}
+		},
 	};
 	const registrations = [];
 	const injectCalls = [];
@@ -528,30 +584,44 @@ function makeHarness(options = {}) {
 				const index = registrations.indexOf(entry);
 				if (index >= 0) registrations.splice(index, 1);
 			};
-		}
+		},
 	};
 	const credentialsStore = new Map(Object.entries(options.credentials ?? {}));
 	const describeCalls = [];
 	const setCalls = [];
 	const events = [];
+	let describeInFlight = 0;
+	let peakDescribeConcurrency = 0;
 	const remote = {
 		credentials: {
 			async describe(refs) {
 				describeCalls.push([...refs]);
 				if (options.describeThrows === true) throw new Error("credentials domain down");
 				if (options.describeRefuses === true) return { ok: false, error: { code: "unavailable" } };
+				// Overlap probe: a non-zero delay makes concurrent batches observable.
+				if (options.describeDelayMs !== undefined) {
+					describeInFlight += 1;
+					peakDescribeConcurrency = Math.max(peakDescribeConcurrency, describeInFlight);
+					await new Promise((resolve) => setTimeout(resolve, options.describeDelayMs));
+					describeInFlight -= 1;
+				}
+				if (options.describeFailsFor !== undefined && refs.includes(options.describeFailsFor))
+					throw new Error("this batch failed");
 				return {
 					ok: true,
 					value: Object.fromEntries(
-						refs.map((ref) => [ref, { configured: credentialsStore.has(ref), writable: options.readOnlyCredentials?.[ref] !== true }])
-					)
+						refs.map((ref) => [
+							ref,
+							{ configured: credentialsStore.has(ref), writable: options.readOnlyCredentials?.[ref] !== true },
+						]),
+					),
 				};
 			},
 			async set(ref, value) {
 				setCalls.push([ref, value]);
 				if (options.setThrows === true) throw new Error("credential write refused");
 				credentialsStore.set(ref, value);
-			}
+			},
 		},
 		$on(event, handler) {
 			events.push({ event, handler });
@@ -559,7 +629,7 @@ function makeHarness(options = {}) {
 				const index = events.findIndex((entry) => entry.handler === handler);
 				if (index >= 0) events.splice(index, 1);
 			};
-		}
+		},
 	};
 	const effects = [];
 	const ctx = {
@@ -573,12 +643,29 @@ function makeHarness(options = {}) {
 			return () => {
 				if (typeof cleanup === "function") cleanup();
 			};
-		}
+		},
 	};
 	cardModule.apply(ctx);
 	const harness = {
-		ctx, scope, mutations, commit, t, lang, credentialsStore,
-		registrations, registerCalls, describeCalls, setCalls, events, effects, getCalls, whileServedCalls, injectCalls,
+		ctx,
+		scope,
+		mutations,
+		commit,
+		t,
+		lang,
+		credentialsStore,
+		registrations,
+		registerCalls,
+		describeCalls,
+		setCalls,
+		events,
+		effects,
+		getCalls,
+		whileServedCalls,
+		injectCalls,
+		get peakDescribeConcurrency() {
+			return peakDescribeConcurrency;
+		},
 		locale,
 		component: () => registrations[0]?.component,
 		descriptor: () => registrations[0]?.descriptor,
@@ -591,7 +678,7 @@ function makeHarness(options = {}) {
 		},
 		dispose() {
 			for (const { cleanup } of [...effects].reverse()) if (typeof cleanup === "function") cleanup();
-		}
+		},
 	};
 	return harness;
 }
@@ -631,15 +718,22 @@ function renderCard(harness, options = {}) {
 		view: options.view ?? "page",
 		t: options.t ?? harness.t,
 		...face,
-		useUmWebSearchCard: (selector) => selector(face.hooks.umWebSearchCard.getSnapshot())
+		useUmWebSearchCard: (selector) => selector(face.hooks.umWebSearchCard.getSnapshot()),
 	});
 	for (const effect of frame.effects) effect();
 	visit(tree);
-	return { tree, text: current.text, nodes: current.nodes, components: current.components, plain: current.text.join(" ") };
+	return {
+		tree,
+		text: current.text,
+		nodes: current.nodes,
+		components: current.components,
+		plain: current.text.join(" "),
+	};
 }
 const propsOf = (view, name, match = () => true) => (view.components[name] ?? []).find(match);
 const allProps = (view, name, match = () => true) => (view.components[name] ?? []).filter(match);
-const saveButton = (view) => view.nodes.find((node) => node.type === "button" && node.props.className === "settingsForm-save");
+const saveButton = (view) =>
+	view.nodes.find((node) => node.type === "button" && node.props.className === "settingsForm-save");
 
 /** Render the page and open the first provider's details modal. */
 function openProvider(harness, options = {}) {
@@ -667,7 +761,11 @@ test("module: the loader receives one definition for the package id over three m
 	assert.equal(loads[0].id, "um-dsh-websearch");
 	assert.equal(typeof loads[0].factory, "function");
 	assert.deepEqual(required, ["react", "react/jsx-runtime", "@deepseek-ai/dsh-client-ui-primitives"]);
-	assert.equal(Object.prototype.toString.call(cardModule), "[object Module]", "the factory returns a module namespace object");
+	assert.equal(
+		Object.prototype.toString.call(cardModule),
+		"[object Module]",
+		"the factory returns a module namespace object",
+	);
 });
 
 test("module: exports the namespace constants, the five services, and apply", () => {
@@ -691,14 +789,19 @@ test("apply: asks configForms for the entry id and registers one row page on the
 	assert.equal(descriptor.name, "plugins.row.config");
 	assert.equal(descriptor.key, "um-dsh-websearch#um-web-search");
 	assert.equal(descriptor.locale, "um-dsh-websearch");
-	assert.equal(descriptor.order, 60);
+	// `order` is deliberately absent: the slots service sorts only list/hoc
+	// occupants by it, and this slot is keyed (ADR-0010 D2).
+	assert.equal(descriptor.order, undefined, "a keyed slot takes no order hint");
 	assert.equal(descriptor.label(), "UM web search");
 	const face = descriptor.inject();
 	assert.deepEqual(Object.keys(face.hooks), ["umWebSearchCard"]);
 	for (const action of ["edit", "resetField", "save", "discard"]) {
 		assert.equal(typeof face[action], "function", `${action} is injected`);
 	}
-	assert.deepEqual(h.events.map((entry) => entry.event), ["credentials/reference-updated"]);
+	assert.deepEqual(
+		h.events.map((entry) => entry.event),
+		["credentials/reference-updated"],
+	);
 });
 
 test("apply: the page exists only while the Host serves the settings namespace", () => {
@@ -718,13 +821,31 @@ test("apply: the page exists only while the Host serves the settings namespace",
 
 test("apply: registers the bilingual dictionaries under the plugin namespace", () => {
 	const h = makeHarness();
-	assert.deepEqual(h.registerCalls.map(([ns]) => ns), ["um-dsh-websearch"], "the dictionary namespace is NOT the settings namespace");
+	assert.deepEqual(
+		h.registerCalls.map(([ns]) => ns),
+		["um-dsh-websearch"],
+		"the dictionary namespace is NOT the settings namespace",
+	);
 	assert.equal(h.locale.bindCalls[0], "um-dsh-websearch");
 	const [, dictionaries] = h.registerCalls[0];
 	assert.deepEqual(Object.keys(dictionaries).sort(), ["en", "zh"]);
-	assert.deepEqual(Object.keys(dictionaries.en), Object.keys(dictionaries.zh), "the two dictionaries cannot drift apart");
+	assert.deepEqual(
+		Object.keys(dictionaries.en),
+		Object.keys(dictionaries.zh),
+		"the two dictionaries cannot drift apart",
+	);
 	assert.ok(Object.keys(dictionaries.en).length >= 60, "the card's whole surface is translated");
-	for (const key of ["title", "summaryAllOff", "summaryOrder", "keyConfigured", "keyUnconfigured", "save", "saveFailed", "invalidNumber", "close"]) {
+	for (const key of [
+		"title",
+		"summaryAllOff",
+		"summaryOrder",
+		"keyConfigured",
+		"keyUnconfigured",
+		"save",
+		"saveFailed",
+		"invalidNumber",
+		"close",
+	]) {
 		assert.ok(key in dictionaries.en && key in dictionaries.zh, `${key} is translated in both languages`);
 	}
 	assert.equal(dictionaries.en.title, "UM web search");
@@ -773,7 +894,7 @@ test("save: section scalars ride ONE mutate carrying both path ops and the scope
 	assert.equal(h.mutations.length, 1, "one mutation for every scalar op");
 	assert.deepEqual(h.mutations[0].ops, [
 		{ op: "set", path: ["defaultProvider"], value: "parallel" },
-		{ op: "set", path: ["concurrency"], value: 3 }
+		{ op: "set", path: ["concurrency"], value: 3 },
 	]);
 	assert.equal(h.mutations[0].expectedRevision, 7, "the revision fence is the scope snapshot's revision");
 	assert.equal(h.state().dirty, false, "an accepted save clears the drafts");
@@ -789,10 +910,18 @@ test("save: the whole provider list rides ONE providers path op, never per-eleme
 	assert.equal(h.mutations.length, 1, "one mutation for the whole array");
 	assert.equal(h.mutations[0].ops.length, 1, "and one single path op inside it");
 	assert.equal(h.mutations[0].ops[0].op, "set");
-	assert.deepEqual(h.mutations[0].ops[0].path, ["providers"], "the array is volatile as a whole: elements can never be");
+	assert.deepEqual(
+		h.mutations[0].ops[0].path,
+		["providers"],
+		"the array is volatile as a whole: elements can never be",
+	);
 	assert.deepEqual(
 		h.mutations[0].ops[0].value.map((provider) => [provider.id, provider.enabled]),
-		[["exa", true], ["parallel", true], ["deepseek", false]]
+		[
+			["exa", true],
+			["parallel", true],
+			["deepseek", false],
+		],
 	);
 	assert.equal(h.mutations[0].expectedRevision, 7);
 });
@@ -803,11 +932,17 @@ test("save: cache rides one object op and enabled one boolean op", async () => {
 	face.edit("cache", JSON.stringify({ enabled: true, ttlSeconds: 120 }));
 	face.edit("enabled", "true");
 	await face.save();
-	assert.deepEqual(h.mutations.map((mutation) => mutation.ops), [
-		[{ op: "set", path: ["cache"], value: { enabled: true, ttlSeconds: 120 } }],
-		[{ op: "set", path: ["enabled"], value: true }]
-	]);
-	assert.ok(h.mutations.every((mutation) => mutation.expectedRevision === 7), "every write carries the same fence");
+	assert.deepEqual(
+		h.mutations.map((mutation) => mutation.ops),
+		[
+			[{ op: "set", path: ["cache"], value: { enabled: true, ttlSeconds: 120 } }],
+			[{ op: "set", path: ["enabled"], value: true }],
+		],
+	);
+	assert.ok(
+		h.mutations.every((mutation) => mutation.expectedRevision === 7),
+		"every write carries the same fence",
+	);
 });
 
 test("save: an out-of-range cache TTL clamps back to the default instead of writing garbage", async () => {
@@ -846,7 +981,10 @@ test("discard: every staged draft is dropped and the form is clean again", () =>
 	face.discard();
 	assert.equal(h.state().dirty, false);
 	assert.equal(h.state().defaultProvider.text, "exa");
-	assert.deepEqual(h.state().providers.map((provider) => provider.enabled), [true, false, false]);
+	assert.deepEqual(
+		h.state().providers.map((provider) => provider.enabled),
+		[true, false, false],
+	);
 	assert.equal(h.mutations.length, 0, "discarding never writes");
 });
 
@@ -860,12 +998,20 @@ test("providers: the row switch stages the toggled list and the save stores it",
 	assert.equal(exaSwitch.checked, true);
 	exaSwitch.onChange(false);
 	view = renderCard(h, { seeds });
-	assert.equal(propsOf(view, "Switch", (props) => props.label === "Exa").checked, false, "the row reflects the staged toggle");
+	assert.equal(
+		propsOf(view, "Switch", (props) => props.label === "Exa").checked,
+		false,
+		"the row reflects the staged toggle",
+	);
 	assert.ok(propsOf(view, "Tag", (props) => props.children === h.t("roleOff")) !== undefined, "the role badge follows");
 	await h.face().save();
 	assert.deepEqual(
 		h.mutations[0].ops[0].value.map((provider) => [provider.id, provider.enabled]),
-		[["exa", false], ["parallel", false], ["deepseek", false]]
+		[
+			["exa", false],
+			["parallel", false],
+			["deepseek", false],
+		],
 	);
 });
 
@@ -873,18 +1019,32 @@ test("providers: move down/up swaps the fallback order and the edges are inert",
 	const h = makeHarness();
 	const seeds = [];
 	let view = renderCard(h, { seeds });
-	const down = allProps(view, "Button", (props) => props["aria-label"] === "Move down");
+	const down = allProps(view, "Button", (props) => props["aria-label"]?.startsWith("Move down "));
 	assert.equal(down.length, 3, "every row carries both order controls");
 	assert.equal(down[0].disabled, false);
-	assert.equal(allProps(view, "Button", (props) => props["aria-label"] === "Move up")[0].disabled, true, "the head cannot move up");
+	assert.equal(
+		allProps(view, "Button", (props) => props["aria-label"]?.startsWith("Move up "))[0].disabled,
+		true,
+		"the head cannot move up",
+	);
 	assert.equal(down[2].disabled, true, "the tail cannot move down");
 	down[0].onClick();
 	view = renderCard(h, { seeds });
-	assert.deepEqual(h.state().providers.map((provider) => provider.id), ["parallel", "exa", "deepseek"]);
-	allProps(view, "Button", (props) => props["aria-label"] === "Move up")[0].onClick();
-	assert.deepEqual(h.state().providers.map((provider) => provider.id), ["parallel", "exa", "deepseek"], "an out-of-range move is a no-op");
+	assert.deepEqual(
+		h.state().providers.map((provider) => provider.id),
+		["parallel", "exa", "deepseek"],
+	);
+	allProps(view, "Button", (props) => props["aria-label"]?.startsWith("Move up "))[0].onClick();
+	assert.deepEqual(
+		h.state().providers.map((provider) => provider.id),
+		["parallel", "exa", "deepseek"],
+		"an out-of-range move is a no-op",
+	);
 	await h.face().save();
-	assert.deepEqual(h.mutations[0].ops[0].value.map((provider) => provider.id), ["parallel", "exa", "deepseek"]);
+	assert.deepEqual(
+		h.mutations[0].ops[0].value.map((provider) => provider.id),
+		["parallel", "exa", "deepseek"],
+	);
 });
 
 test("providers: adding a key auto-generates the next credential reference", () => {
@@ -894,12 +1054,19 @@ test("providers: adding a key auto-generates the next credential reference", () 
 	assert.ok(add !== undefined, "the key section offers an add control");
 	add.onClick();
 	const second = renderCard(h, { seeds });
-	assert.deepEqual(h.state().providers[0].keys.map((key) => key.ref), [KEY_REF, `${KEY_REF}_1`], "the second key takes the next free suffix");
+	assert.deepEqual(
+		h.state().providers[0].keys.map((key) => key.ref),
+		[KEY_REF, `${KEY_REF}_1`],
+		"the second key takes the next free suffix",
+	);
 	const newRow = propsOf(second, "DisclosureRow", (props) => props.title === `${KEY_REF}_1`);
 	assert.equal(newRow.open, true, "the new row opens for the value the user is about to type");
 	propsOf(second, "Button", (props) => props.children === h.t("addKey")).onClick();
 	const third = renderCard(h, { seeds });
-	assert.deepEqual(h.state().providers[0].keys.map((key) => key.ref), [KEY_REF, `${KEY_REF}_1`, `${KEY_REF}_2`]);
+	assert.deepEqual(
+		h.state().providers[0].keys.map((key) => key.ref),
+		[KEY_REF, `${KEY_REF}_1`, `${KEY_REF}_2`],
+	);
 	assert.match(third.plain, new RegExp(KEY_REF, "u"));
 });
 
@@ -908,7 +1075,10 @@ test("providers: a provider with no built-in base still gets a UM_WS_ reference"
 	const h = makeHarness({ snapshot: makeSnapshot({ providers: [custom, parallelProvider(), deepseekProvider()] }) });
 	const { view } = openProvider(h);
 	propsOf(view, "Button", (props) => props.children === h.t("addKey")).onClick();
-	assert.deepEqual(h.state().providers[0].keys.map((key) => key.ref), ["UM_WS_MY_SOURCE_API_KEY"]);
+	assert.deepEqual(
+		h.state().providers[0].keys.map((key) => key.ref),
+		["UM_WS_MY_SOURCE_API_KEY"],
+	);
 });
 
 test("providers: the per-key fallback switches patch that entry of the staged array", async () => {
@@ -918,16 +1088,28 @@ test("providers: the per-key fallback switches patch that entry of the staged ar
 	// Every interaction starts from a fresh render: a control's handler closes
 	// over the list it was rendered with, so clicking two from one stale tree
 	// would drop the first edit.
-	const toggle = (label, next) => propsOf(renderCard(h, { seeds }), "Switch", (props) => props.label === label).onChange(next);
+	const toggle = (label, next) =>
+		propsOf(renderCard(h, { seeds }), "Switch", (props) => props.label === label).onChange(next);
 	assert.equal(propsOf(view, "Switch", (props) => props.label === h.t("allowPaidToFree")).checked, false);
 	toggle(h.t("allowPaidToFree"), true);
 	toggle(h.t("allowFreeToPaid"), true);
 	toggle(h.t("keyEnabled"), false);
 	const next = renderCard(h, { seeds });
-	assert.deepEqual(h.state().providers[0].keys[0], { ref: KEY_REF, enabled: false, allowFreeToPaid: true, allowPaidToFree: true });
-	assert.match(next.plain, new RegExp(KEY_REF, "u"), "the generated reference is the row title, never the reserved React key");
+	assert.deepEqual(h.state().providers[0].keys[0], {
+		ref: KEY_REF,
+		enabled: false,
+		allowFreeToPaid: true,
+		allowPaidToFree: true,
+	});
+	assert.match(
+		next.plain,
+		new RegExp(KEY_REF, "u"),
+		"the generated reference is the row title, never the reserved React key",
+	);
 	await h.face().save();
-	assert.deepEqual(h.mutations[0].ops[0].value[0].keys, [{ ref: KEY_REF, enabled: false, allowFreeToPaid: true, allowPaidToFree: true }]);
+	assert.deepEqual(h.mutations[0].ops[0].value[0].keys, [
+		{ ref: KEY_REF, enabled: false, allowFreeToPaid: true, allowPaidToFree: true },
+	]);
 });
 
 test("providers: tier, key strategy, and result-count edits stage and coerce on save", async () => {
@@ -935,7 +1117,10 @@ test("providers: tier, key strategy, and result-count edits stage and coerce on 
 	const { seeds, view } = openProvider(h);
 	const strategy = propsOf(view, "SegmentedControl", (props) => props.id === "um-ws-keys-strategy");
 	assert.equal(strategy.value, "ordered");
-	assert.deepEqual(strategy.options.map((option) => option.value), ["ordered", "random"]);
+	assert.deepEqual(
+		strategy.options.map((option) => option.value),
+		["ordered", "random"],
+	);
 	strategy.onChange("random");
 	propsOf(renderCard(h, { seeds }), "SegmentedControl", (props) => props.id === "um-ws-primary-tier").onChange("free");
 	propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === "um-ws-num-results-exa").onEdit("15");
@@ -948,11 +1133,24 @@ test("providers: tier, key strategy, and result-count edits stage and coerce on 
 	assert.equal(exa.numResults, 15, "the typed string lands as a number");
 });
 
+test("providers: a non-canonical primaryTier renders and round-trips as the Host reads it", () => {
+	// Host projection is `entry.primaryTier === "paid" ? "paid" : "free"` with a
+	// "free" schema default. The card must agree, or a stored odd value renders as
+	// "paid" while the Host serves "free" and one save makes the flip permanent.
+	const odd = { ...exaProvider(), primaryTier: "weird" };
+	const h = makeHarness({ snapshot: makeSnapshot({ providers: [odd] }) });
+	const { view } = openProvider(h);
+	const tier = propsOf(view, "SegmentedControl", (props) => props.id === "um-ws-primary-tier");
+	assert.equal(tier.value, "free", "an unknown tier resolves to free, exactly like the Host");
+});
+
 test("providers: tier switches and base URL drafts stage, and the save trims the URLs", async () => {
 	const h = makeHarness();
 	const { seeds } = openProvider(h);
-	const toggle = (label, next) => propsOf(renderCard(h, { seeds }), "Switch", (props) => props.label === label).onChange(next);
-	const edit = (id, text) => propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === id).onEdit(text);
+	const toggle = (label, next) =>
+		propsOf(renderCard(h, { seeds }), "Switch", (props) => props.label === label).onChange(next);
+	const edit = (id, text) =>
+		propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === id).onEdit(text);
 	toggle(h.t("paidEnabled"), false);
 	toggle(h.t("freeEnabled"), true);
 	edit("um-ws-paid-url-exa", "  https://api.exa.ai/v2  ");
@@ -975,20 +1173,152 @@ test("providers: the details modal renders one picker per provider and the close
 	assert.equal(modal.closeLabel, "Close");
 	assert.ok(modal.footer !== undefined, "the modal carries its own close control");
 	const picker = propsOf(view, "SegmentedControl", (props) => props.id === "um-ws-provider-picker");
-	assert.deepEqual(picker.options.map((option) => option.value), ["exa", "parallel", "deepseek"]);
+	assert.deepEqual(
+		picker.options.map((option) => option.value),
+		["exa", "parallel", "deepseek"],
+	);
 	picker.onChange("deepseek");
 	const switched = renderCard(h, { seeds });
-	assert.equal(propsOf(switched, "SettingsValueField", (props) => props.id === "um-ws-param-deepseek-model").text, "deepseek-v4-flash");
+	assert.equal(
+		propsOf(switched, "SettingsValueField", (props) => props.id === "um-ws-param-deepseek-model").text,
+		"deepseek-v4-flash",
+	);
 	assert.match(switched.plain, /DeepSeek Official/u);
 });
 
+test("providers: params keep their original type through an edit (ADR-0012 D2)", () => {
+	// `params` is `z.dict(z.any())`, so a mangled value reaches runtime unfiltered.
+	// Scalars must print as-is and structure as JSON, and an edit must restore the
+	// type the value already had instead of flattening everything to a string.
+	const typed = {
+		...exaProvider(),
+		params: { searchType: "auto", depth: 3, cached: true, filters: { lang: "en" } },
+	};
+	const h = makeHarness({ snapshot: makeSnapshot({ providers: [typed] }) });
+	const { seeds, view } = openProvider(h);
+	const field = (name) =>
+		propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === `um-ws-param-exa-${name}`);
+	// Rendering: structure shows as JSON, never `[object Object]`.
+	assert.equal(field("filters").text, '{"lang":"en"}');
+	assert.equal(field("cached").text, "true");
+	assert.equal(field("depth").text, "3");
+	// Editing restores each original type.
+	field("depth").onEdit("5");
+	assert.equal(h.state().providers[0].params.depth, 5, "a number stays a number");
+	field("cached").onEdit("false");
+	assert.equal(h.state().providers[0].params.cached, false, "a boolean stays a boolean");
+	field("filters").onEdit('{"lang":"de"}');
+	assert.deepEqual(h.state().providers[0].params.filters, { lang: "de" }, "structure stays structure");
+	// Unparseable structure is kept verbatim rather than silently coerced.
+	field("filters").onEdit("not json");
+	assert.equal(h.state().providers[0].params.filters, "not json", "the corrupt draft survives for the guard to refuse");
+});
+
+test("validation: an invalid provider parameter is refused before the wire", async () => {
+	const typed = { ...exaProvider(), params: { searchType: "auto", depth: 3, filters: { lang: "en" } } };
+	const h = makeHarness({ snapshot: makeSnapshot({ providers: [typed] }) });
+	const { seeds } = openProvider(h);
+	const field = (name) =>
+		propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === `um-ws-param-exa-${name}`);
+	field("depth").onEdit("not a number");
+	await h.face().save();
+	assert.deepEqual(h.mutations, [], "an invalid typed parameter never crosses the wire");
+	assert.equal(h.state().failed, true, "the save is refused");
+	assert.equal(h.state().dirty, true, "the invalid draft stays visible for correction");
+});
+
+test("validation: edits are disabled while an asynchronous save is in flight", async () => {
+	const h = makeHarness({ mutateDelayMs: 20 });
+	const face = h.face();
+	face.edit("enabled", "true");
+	const save = face.save();
+	await flush();
+	const view = renderCard(h);
+	assert.equal(propsOf(view, "Switch", (props) => props.label === "Enable web search").disabled, true);
+	assert.equal(propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-default-provider").disabled, true);
+	await save;
+});
+
 // ---- controller: credentials ------------------------------------------------
+
+test("keys: describe is batched under the Host's 64-reference schema bound", async () => {
+	// MAX_DESCRIBE_REFS is a hard input bound on the settings controller's
+	// `describe` (dsh-api-settings-controller lib/types/credentials.js:49-52); one
+	// oversized batch is rejected WHOLESALE, blanking every badge instead of the
+	// over-limit tail.
+	const manyKeys = Array.from({ length: 70 }, (_, index) => ({
+		ref: `UM_WS_BULK_${index}`,
+		enabled: true,
+		allowFreeToPaid: false,
+		allowPaidToFree: false,
+	}));
+	const exa = { ...exaProvider(), keys: manyKeys };
+	const h = makeHarness({ snapshot: makeSnapshot({ providers: [exa] }) });
+	await flush();
+	assert.equal(h.describeCalls.length, 2, "70 references need two calls, not one");
+	assert.ok(
+		h.describeCalls.every((batch) => batch.length <= 64),
+		"no batch exceeds the schema bound",
+	);
+	assert.equal(h.describeCalls[0].length, 64);
+	assert.equal(h.describeCalls[1].length, 6);
+	assert.equal(h.state().credentials.UM_WS_BULK_0.configured, false, "every reference still receives an answer");
+	assert.equal(h.state().credentials.UM_WS_BULK_69.configured, false);
+});
+
+test("keys: describe batches run concurrently and a failed batch does not hide the rest", async () => {
+	// A serial loop pays one round trip per batch, and an oversized configuration
+	// is exactly where the card sits waiting. The batches must also settle
+	// independently: one rejection leaves only its own references unknown.
+	const manyKeys = Array.from({ length: 130 }, (_, index) => ({
+		ref: `UM_WS_CONC_${index}`,
+		enabled: true,
+		allowFreeToPaid: false,
+		allowPaidToFree: false,
+	}));
+	const exa = { ...exaProvider(), keys: manyKeys };
+	const h = makeHarness({
+		snapshot: makeSnapshot({ providers: [exa] }),
+		describeDelayMs: 5,
+		describeFailsFor: "UM_WS_CONC_64",
+	});
+	// The stub delays each batch, so a zero-delay flush cannot settle them.
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	assert.equal(h.describeCalls.length, 3, "130 references need three batches");
+	assert.ok(
+		h.describeCalls.every((batch) => batch.length <= 64),
+		"no batch exceeds the schema bound",
+	);
+	assert.ok(h.peakDescribeConcurrency > 1, `batches overlap (peak ${h.peakDescribeConcurrency})`);
+	assert.equal(h.state().credentials.UM_WS_CONC_0.configured, false, "batch one still published");
+	assert.equal(h.state().credentials.UM_WS_CONC_64.configured, false, "the failed batch stays unknown");
+	assert.equal(h.state().credentials.UM_WS_CONC_129.configured, false, "the batch after the failure still published");
+	assert.equal(Object.keys(h.state().credentials).length, 130, "every reference receives an answer object");
+});
+
+test("keys: an unanswered reference reads as unknown, never as unconfigured", async () => {
+	// A failed/slow describe must not claim the key is missing: that invites the
+	// operator to overwrite a key that is already stored.
+	const h = makeHarness({
+		snapshot: snapshotWithKey(),
+		credentials: { [KEY_REF]: "stored-key" },
+		describeThrows: true,
+	});
+	await flush();
+	const credential = h.state().credentials[KEY_REF];
+	assert.equal(credential.unknown, true, "the reference is marked unknown");
+	assert.equal(credential.writable, false, "the value control refuses a write while unknown");
+	const { view } = openKeyRow(h, KEY_REF);
+	const secret = propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`);
+	assert.equal(secret.disabled, true, "the secret field is locked");
+	assert.equal(secret.stateLabel, "Checking…", "the badge says checking, not Not configured");
+});
 
 test("keys: describe drives the configured badge and the writability of the value control", async () => {
 	const h = makeHarness({ snapshot: snapshotWithKey(), credentials: { [KEY_REF]: "stored-key" } });
 	await flush();
 	assert.deepEqual(h.describeCalls, [[KEY_REF]], "the card asks about exactly the references its list names");
-	assert.deepEqual(h.state().credentials[KEY_REF], { configured: true, writable: true });
+	assert.deepEqual(h.state().credentials[KEY_REF], { configured: true, writable: true, unknown: false });
 	const { view } = openKeyRow(h, KEY_REF);
 	const secret = propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`);
 	assert.equal(secret.configured, true);
@@ -998,10 +1328,21 @@ test("keys: describe drives the configured badge and the writability of the valu
 	assert.equal(propsOf(view, "Tag", (props) => props.children === "Configured").tone, "success");
 });
 
+test("keys: prototype-shaped credential refs stay own data properties", async () => {
+	for (const ref of ["constructor", "__proto__"]) {
+		const h = makeHarness({ snapshot: snapshotWithKey(ref), credentials: { [ref]: "stored-key" } });
+		await flush();
+		const credentials = h.state().credentials;
+		assert.equal(Object.getPrototypeOf(credentials), null, `${ref} uses a null-prototype credential map`);
+		assert.equal(Object.hasOwn(credentials, ref), true, `${ref} is an own credential entry`);
+		assert.equal(credentials[ref].configured, true, `${ref} keeps the configured badge`);
+	}
+});
+
 test("keys: an unconfigured and a read-only reference render honestly", async () => {
 	const h = makeHarness({ snapshot: snapshotWithKey(), readOnlyCredentials: { [KEY_REF]: true } });
 	await flush();
-	assert.deepEqual(h.state().credentials[KEY_REF], { configured: false, writable: false });
+	assert.deepEqual(h.state().credentials[KEY_REF], { configured: false, writable: false, unknown: false });
 	const { view } = openKeyRow(h, KEY_REF);
 	const secret = propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`);
 	assert.equal(secret.configured, false);
@@ -1019,10 +1360,18 @@ test("keys: a typed value saves through the positional credentials wire face, ne
 	assert.deepEqual(h.state().keys, { [KEY_REF]: "  sk-secret  " });
 	await h.face().save();
 	assert.deepEqual(h.setCalls, [[KEY_REF, "sk-secret"]], "set(ref, value) is positional and the literal is trimmed");
-	assert.equal(JSON.stringify(h.mutations).includes("sk-secret"), false, "the literal never lands in the settings document");
+	assert.equal(
+		JSON.stringify(h.mutations).includes("sk-secret"),
+		false,
+		"the literal never lands in the settings document",
+	);
 	assert.equal(h.mutations.length, 0, "nothing but the credential was staged");
 	assert.equal(h.state().failed, false);
-	assert.deepEqual(h.state().credentials[KEY_REF], { configured: true, writable: true }, "the badge is re-read after the write");
+	assert.deepEqual(
+		h.state().credentials[KEY_REF],
+		{ configured: true, writable: true, unknown: false },
+		"the badge is re-read after the write",
+	);
 });
 
 test("keys: the staged draft is echoed back into the value control", () => {
@@ -1030,7 +1379,11 @@ test("keys: the staged draft is echoed back into the value control", () => {
 	const { seeds, view } = openKeyRow(h, KEY_REF);
 	propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).onEdit("sk-typed");
 	const staged = renderCard(h, { seeds });
-	assert.equal(propsOf(staged, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).text, "sk-typed", "a controlled secret field must echo what was typed");
+	assert.equal(
+		propsOf(staged, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).text,
+		"sk-typed",
+		"a controlled secret field must echo what was typed",
+	);
 });
 
 test("keys: a blank or whitespace draft writes nothing and keeps the stored credential", async () => {
@@ -1083,7 +1436,11 @@ test("keys: drafts for two keys coexist", () => {
 	// The added row opens on its own, so its secret control is the one on screen.
 	const second = renderCard(h, { seeds });
 	field(second, `${KEY_REF}_1`).onEdit("sk-second");
-	assert.deepEqual(h.state().keys, { [KEY_REF]: "sk-first", [`${KEY_REF}_1`]: "sk-second" }, "typing the second key must not discard the first draft");
+	assert.deepEqual(
+		h.state().keys,
+		{ [KEY_REF]: "sk-first", [`${KEY_REF}_1`]: "sk-second" },
+		"typing the second key must not discard the first draft",
+	);
 });
 
 test("keys: removing a key prunes its draft so nothing orphaned is written", async () => {
@@ -1096,10 +1453,23 @@ test("keys: removing a key prunes its draft so nothing orphaned is written", asy
 	field(typed, `${KEY_REF}_1`).onEdit("sk-second");
 	propsOf(renderCard(h, { seeds }), "Button", (props) => props.children === h.t("removeKey")).onClick();
 	const removed = renderCard(h, { seeds });
-	assert.deepEqual(h.state().providers[0].keys.map((key) => key.ref), [KEY_REF]);
+	assert.deepEqual(
+		h.state().providers[0].keys.map((key) => key.ref),
+		[KEY_REF],
+	);
 	assert.deepEqual(h.state().keys, {}, "the removed row's draft goes with it");
 	await h.face().save();
 	assert.deepEqual(h.setCalls, [], "no credential is written for a removed key");
+});
+
+test("keys: an external provider removal refuses a stale credential draft", async () => {
+	const h = makeHarness({ snapshot: snapshotWithKey() });
+	const { view } = openKeyRow(h, KEY_REF);
+	propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).onEdit("sk-orphan");
+	h.commit({ ...h.scope.getSnapshot().value, providers: [exaProvider(), parallelProvider(), deepseekProvider()] });
+	await h.face().save();
+	assert.deepEqual(h.setCalls, [], "a removed reference is never written");
+	assert.equal(h.state().failed, true, "the stale draft is reported for the user");
 });
 
 // ---- validation --------------------------------------------------------------
@@ -1127,7 +1497,10 @@ test("validation: a hand-corrupted providers draft is refused, never coerced or 
 	// a failed save that keeps the draft for correction.
 	const h = makeHarness();
 	h.face().edit("providers", "{not json");
-	assert.deepEqual(h.state().providers.map((provider) => provider.id), ["exa", "parallel", "deepseek"]);
+	assert.deepEqual(
+		h.state().providers.map((provider) => provider.id),
+		["exa", "parallel", "deepseek"],
+	);
 	assert.equal(h.state().dirty, true);
 	await h.face().save();
 	assert.deepEqual(h.mutations, [], "a corrupt draft writes nothing at all");
@@ -1191,6 +1564,39 @@ test("validation: an out-of-range concurrency is refused before the wire", async
 	assert.match(renderCard(h).plain, /Concurrency must be a whole number from 1 to 8\./u);
 });
 
+test("validation: an out-of-range source timeout is refused before the wire", async () => {
+	// Same shape as `concurrency`: the number spec passes any finite value, the
+	// Host schema enforces 10–3600, and an unguarded draft crossed the wire to be
+	// refused there — surfacing only the generic "the deployment did not accept
+	// these values", which never names the field or its bounds.
+	const h = makeHarness();
+	h.face().edit("sourceTimeoutSeconds", "5000");
+	await h.face().save();
+	assert.deepEqual(h.mutations, [], "nothing crossed the wire");
+	assert.match(renderCard(h).plain, /Max wait per source must be a whole number from 10 to 3600\./u);
+});
+
+test("validation: a fractional or too-small source timeout is refused before the wire", async () => {
+	// `step(1)` rejects 300.7 and `min(10)` rejects 9; both are drafts a user can
+	// type, so the card must catch both sides of the bound, not just the maximum.
+	for (const [draft, why] of [
+		["300.7", "fractional"],
+		["9", "below the minimum"],
+	]) {
+		const h = makeHarness();
+		h.face().edit("sourceTimeoutSeconds", draft);
+		await h.face().save();
+		assert.deepEqual(h.mutations, [], `a ${why} draft must not reach the wire`);
+	}
+});
+
+test("validation: an in-range source timeout is accepted and written", async () => {
+	const h = makeHarness();
+	h.face().edit("sourceTimeoutSeconds", "600");
+	await h.face().save();
+	assert.deepEqual(h.mutations[0].ops, [{ op: "set", path: ["sourceTimeoutSeconds"], value: 600 }]);
+});
+
 test("validation: discarding a refused save clears the banner and the drafts", async () => {
 	const h = makeHarness();
 	const face = h.face();
@@ -1233,7 +1639,9 @@ test("validation: a corrupt providers draft is refused before any write, with th
 test("validation: an inert null entry in the committed list does not block unrelated saves", async () => {
 	// The Host validator skips null/non-object provider entries; the client-side
 	// mirror must refuse exactly what the Host would refuse, no more.
-	const h = makeHarness({ snapshot: makeSnapshot({ providers: [exaProvider(), null, parallelProvider(), deepseekProvider()] }) });
+	const h = makeHarness({
+		snapshot: makeSnapshot({ providers: [exaProvider(), null, parallelProvider(), deepseekProvider()] }),
+	});
 	h.face().edit("enabled", "true");
 	await h.face().save();
 	assert.equal(h.mutations.length, 1, "the Host would accept this write, so the card must not refuse it");
@@ -1255,7 +1663,11 @@ test("render: the summary view is the row one-liner and the page view is the for
 	assert.equal(typeof offView.tree, "string", "the summary is plain text, not a tree");
 	assert.equal(offView.tree, "Web search: every provider is off.");
 	const on = makeHarness({
-		snapshot: makeSnapshot({ enabled: true, concurrency: 2, providers: [exaProvider(), parallelProvider({ enabled: true }), deepseekProvider()] })
+		snapshot: makeSnapshot({
+			enabled: true,
+			concurrency: 2,
+			providers: [exaProvider(), parallelProvider({ enabled: true }), deepseekProvider()],
+		}),
 	});
 	assert.equal(renderCard(on, { view: "summary" }).tree, "Web search: Exa → Parallel · concurrency 2");
 	const form = propsOf(renderCard(on), "SettingsForm");
@@ -1270,7 +1682,10 @@ test("render: the page view hands SettingsForm its labels, its state, and the sa
 	const form = propsOf(view, "SettingsForm");
 	assert.equal(form.labels.save, "Save");
 	assert.equal(form.labels.saving, "Saving…");
-	assert.equal(form.labels.saveFailed, "The deployment did not accept these values; they were left for you to correct.");
+	assert.equal(
+		form.labels.saveFailed,
+		"The deployment did not accept these values; they were left for you to correct.",
+	);
 	assert.equal(form.labels.readOnly, "This deployment stores settings read-only.");
 	assert.equal(form.labels.unavailable, "This plugin is not loaded, so it cannot be configured right now.");
 	assert.equal(form.state.available, true);
@@ -1302,4 +1717,45 @@ test("render: an unserved namespace renders the unavailable notice instead of th
 
 test("render: the card never touches the network", () => {
 	assert.equal(fetches, 0, "every credential read rides the injected remote, never fetch");
+});
+
+test("render: form groups use semantic headings", () => {
+	const view = renderCard(makeHarness());
+	const headings = view.nodes.filter((node) => node.type === "h2");
+	assert.ok(
+		headings.some((node) => node.children.includes("Behaviour")),
+		"the behavior group has a heading",
+	);
+	assert.ok(
+		headings.some((node) => node.children.includes("Providers")),
+		"the providers group has a heading",
+	);
+});
+
+test("render: the cache TTL stays editable while the cache is off (ADR-0009 review)", () => {
+	// Disabling it behind `enabled` would strand a stored non-default TTL:
+	// the operator would have to switch the cache on, edit, and switch it back.
+	const h = makeHarness({ snapshot: makeSnapshot({ cache: { enabled: false, ttlSeconds: 300 } }) });
+	const view = renderCard(h);
+	const ttl = propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-cache-ttl");
+	assert.ok(ttl !== undefined, "the TTL control renders");
+	assert.equal(ttl.disabled, false, "a reachable deployment still lets the operator edit the TTL");
+	assert.equal(ttl.text, "300", "the stored non-default TTL is shown, not hidden");
+
+	// A read-only deployment still locks it.
+	const locked = renderCard(
+		makeHarness({ snapshot: makeSnapshot({ writable: false, cache: { enabled: false, ttlSeconds: 300 } }) }),
+	);
+	const lockedTtl = propsOf(locked, "SettingsValueField", (props) => props.id === "um-ws-cache-ttl");
+	assert.equal(lockedTtl.disabled, true, "read-only still disables the control");
+});
+
+test("render: the details modal body is a focusable target for the modal layer", () => {
+	// The primitives call focusWithoutRing() on the [data-modal-autofocus] node;
+	// a plain div silently refuses focus, which would drop focus to BODY and
+	// escape the dialog.
+	const { view } = openProvider(makeHarness());
+	const anchor = view.nodes.find((node) => node.props !== undefined && "data-modal-autofocus" in node.props);
+	assert.ok(anchor !== undefined, "the autofocus anchor exists while the details are open");
+	assert.equal(anchor.props.tabIndex, -1, "tabIndex -1 makes the node programmatically focusable");
 });
