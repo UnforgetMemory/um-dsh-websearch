@@ -1,6 +1,6 @@
 <!--
 createdAt: 2026-09-24 09:47:56 +08:00 (本地时钟 Get-Date)
-updatedAt: 2026-09-24 13:00:00 +08:00 (本地时钟 Get-Date)
+updatedAt: 2026-12-21 17:12:00 +08:00 (本地时钟 Get-Date)
 -->
 # ADR-0006: DSH 0.1.7 适配（设置子系统重写 + 官方 primitives 卡片重建）
 
@@ -56,7 +56,7 @@ supporting fields declared for live updates … custom settings plugins must ada
   | `>=0.1.7-alpha.2 <0.3.0` | COMPATIBLE | COMPATIBLE | **COMPATIBLE** |
 
   两条线均端到端复验：安装通过、`--dump-config` 组合出两键 `web` 行 + `um-web-search` 行、
-  profile 内 `import('um-dsh-websearch')` 成功（39 导出 / ns `um-web-search` / 5 个 volatile）。
+  profile 内 `import('um-dsh-websearch')` 成功（39 导出 / ns `um-web-search` / 5 个 volatile —— 当时值；0.8.4 起为 6 个，新增 `sourceTimeoutSeconds`）。
   API 面复核（0.2.0-rc.2 源码）全部不变：`dsh-settings` 导出与 `volatileForm`/`mutate` 内部一致、
   `dsh-web` 仍是 `{searchProvider, fetchProvider}` + `registerSearchProvider` + `WebError`、
   base `web` 行两键、客户端 slot 仍为 `plugins.row.config`（`rowConfigKey`）、`ctx.configForms`
@@ -170,7 +170,7 @@ supporting fields declared for live updates … custom settings plugins must ada
   `node_modules/um-dsh-websearch` 是**真实目录**且按 `files` 解包（无 `tests/`、无 `scripts/`）、
   `dsh.profile.bundles` 追加本包、`--dump-config` 仍输出两键 `web` 行 + `um-web-search` 行，
   且在 profile 目录内 `import('um-dsh-websearch')` 成功（39 导出、ns `um-web-search`、
-  5 个 volatile 字段）。注：pnpm 对本地 `file:` 依赖会连带安装该包的 devDependencies，
+  5 个 volatile 字段，当时值；0.8.4 起为 6 个）。注：pnpm 对本地 `file:` 依赖会连带安装该包的 devDependencies，
   故本验证证明的是「解包内容 + 门禁 + peer 解析 + 组合」，**不是**「devDeps 被排除」。
 - 残余验证缺口（已知、需在报告中声明）：真实浏览器内的卡片渲染需要启动 web 应用，本次不做；
   以「客户端模块 factory 冒烟 + slot/configForms/remote 契约断言 + Playwright 桩渲染」替代。
