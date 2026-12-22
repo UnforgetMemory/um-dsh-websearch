@@ -19,6 +19,18 @@ Thumbs.db
 .env.*
 *.local
 
+# certificates & private keys
+*.pem
+*.key
+*.crt
+*.cer
+*.cert
+*.der
+*.p12
+*.pfx
+*.jks
+*.keystore
+
 # editor
 .vscode/
 .idea/

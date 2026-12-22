@@ -13,7 +13,12 @@ const pkgPath = join(root, "package.json");
 // official-primitives card no longer carries an About tab).
 const TARGETS = [
 	{ file: "lib/index.js", needle: /const VERSION = "([^"]+)"/u, prefix: 'const VERSION = "', required: true },
-	{ file: "lib/client.js", needle: /const ABOUT_VERSION = "([^"]+)"/u, prefix: 'const ABOUT_VERSION = "', required: false }
+	{
+		file: "lib/client.js",
+		needle: /const ABOUT_VERSION = "([^"]+)"/u,
+		prefix: 'const ABOUT_VERSION = "',
+		required: false,
+	},
 ];
 const historyPath = join(root, ".um.agents", "memory", "dev-versions.local.md");
 
@@ -22,8 +27,12 @@ const current = JSON.parse(pkgRaw).version;
 const reset = process.argv.includes("--reset");
 const next = reset ? baseVersion(current) : nextVersion(current);
 
-// Every tracked constant must currently match package.json; a mismatch means
-// someone edited a version by hand and the chain must not paper over it.
+// Preflight every tracked constant before writing anything. A mismatch means
+// someone edited a version by hand and the chain must not paper over it or
+// leave an earlier target partially updated.
+const packageVersionNeedle = /"version":\s*"[^"]+"/u;
+if (packageVersionNeedle.exec(pkgRaw) === null) throw new Error("package.json: version field not found");
+const updates = [{ path: pkgPath, content: pkgRaw.replace(packageVersionNeedle, `"version": "${next}"`) }];
 for (const target of TARGETS) {
 	const path = join(root, target.file);
 	const raw = readFileSync(path, "utf8");
@@ -32,16 +41,21 @@ for (const target of TARGETS) {
 		if (target.required === true) throw new Error(`${target.file}: versioned constant not found`);
 		continue;
 	}
-	if (match[1] !== current) throw new Error(`${target.file}: constant "${match[1]}" is out of sync with package.json "${current}" — fix manually before re-running`);
-	writeFileSync(path, raw.replace(target.needle, target.prefix + next + '"'), "utf8");
+	if (match[1] !== current)
+		throw new Error(
+			`${target.file}: constant "${match[1]}" is out of sync with package.json "${current}" — fix manually before re-running`,
+		);
+	updates.push({ path, content: raw.replace(target.needle, target.prefix + next + '"') });
 }
-writeFileSync(pkgPath, pkgRaw.replace(/"version":\s*"[^"]+"/u, `"version": "${next}"`), "utf8");
+for (const update of updates) writeFileSync(update.path, update.content, "utf8");
 
 if (!reset) {
 	const dir = dirname(historyPath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const entry = `base|${baseVersion(current)}|${next}|${new Date().toISOString()}`;
-	const history = existsSync(historyPath) ? readFileSync(historyPath, "utf8") : "# dev 版本历史（本地，不 sync）\n# base|version|iso-time\n";
+	const history = existsSync(historyPath)
+		? readFileSync(historyPath, "utf8")
+		: "# dev 版本历史（本地，不 sync）\n# base|version|iso-time\n";
 	writeFileSync(historyPath, history + entry + "\n", "utf8");
 }
 console.log(reset ? `reset → ${next}` : `dev ${current} → ${next}`);
