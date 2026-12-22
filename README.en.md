@@ -4,7 +4,7 @@
 
 # 🌊 um-dsh-websearch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.0--rc.1%20%3C0.3.0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-175%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
+[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.4%20%3C0.4.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-218%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
 
 **A multi-provider web search plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** —— Exa, Parallel, and DeepSeek Official behind a single provider 🌊
 
@@ -40,12 +40,12 @@ English　·　[🇨🇳 简体中文](./README.md)
 - **🧭 Multi-provider strategy layer** — the ordered `providers[]` list IS the priority: each source enables independently, `defaultProvider` picks where the sequential chain starts, and a server-side rejection degrades to the next provider
 - **🔀 Paid / free tiers with gated fallback** — every source carries a paid REST tier and a keyless anonymous MCP tier, each with its own switch; a tier fallback requires BOTH the exhausted key's direction switch AND the target tier being on, so it never degrades on its own
 - **🗝️ Multi-key strategies** — each source can hold several credential references, used `ordered` (array order) or `random` (shuffled per search), with per-key `allowFreeToPaid` / `allowPaidToFree` switches
-- **⚡ Concurrent fan-out** — with `concurrency > 1` one search is dispatched across every enabled source (provider × tier × key) and the successes are merged with URL dedup; `= 1` keeps the sequential fallback chain
+- **⚡ Concurrent fan-out** — with `concurrency > 1` one search enters a bounded worker pool across every enabled source (provider × tier, one strategy-first key per tier, at most `concurrency` sources in flight) and the successes are merged with URL dedup; `= 1` keeps the sequential fallback chain
 - **💾 Optimistic cache** — an in-memory result cache with a 1–86400s TTL and a 64-entry cap, invalidated the moment the configuration fingerprint changes
 - **🤖 DeepSeek Official integration** — the umbrella wraps the framework's own `DeepSeekSearchProvider` (API parity, zero protocol drift) and never registers under the official id, so `WEB_DUPLICATE_PROVIDER` cannot fire
 - **🔒 Credential safety (`UM_WS_` namespace)** — the configuration stores reference names only; key literals stay in the credential store or the environment. References default to the `UM_WS_` prefix, isolated from the official packages, and legacy values are copied once and **never deleted**
-- **🎨 Official-primitives settings card** — the card is rebuilt on DSH's own `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField`: the Plugins page row renders the master switch, default provider, concurrency, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
-- **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by `this?.runtime`'s `Config` identity plus the plugin name) plus a client-side mirror before save: a rejected write never reaches disk, and a doomed candidate is stopped before it leaves the browser with a bilingual warning — never a partial save
+- **🎨 Official-primitives settings card** — the card is rebuilt on DSH's own `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField`: the Plugins page row renders the master switch, default provider, concurrency, per-source max wait, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
+- **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by the `Config` identity on either `this` or the first-argument fiber, plus the plugin name) plus a client-side mirror before save: a rejected write never reaches disk, and a doomed candidate is stopped before it leaves the browser with a bilingual warning — never a partial save
 
 <a id="sources"></a>
 
@@ -68,13 +68,14 @@ Snippet caps are twofold: 700 characters on the request side, 800 characters ret
 
 | Dependency | Requirement |
 | --- | --- |
-| DeepSeek Harness | **≥ 0.2.0-rc.1 and < 0.3.0** (verified on Desktop 0.2.1-rc.2; the 0.1.7 family is no longer supported, see [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)) |
+| DeepSeek Harness | **≥ 0.3.0-rc.4 and < 0.4.0-0** (verified on Desktop 0.3.0-rc.4; the 0.2.x and 0.1.7 families are no longer supported, see [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md), and the earlier windows in [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)) |
 | Node.js | ≥ 20 |
 
-> ⚠️ **Why the window is `>=0.2.0-rc.1 <0.3.0`, and why a Desktop upgrade needs a reinstall**
+> ⚠️ **Why the window is `>=0.3.0-rc.4 <0.4.0-0`, and why a Desktop upgrade needs a reinstall**
+> `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. 0.8.4 accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2). The old `>=0.2.0-rc.1 <0.3.0` window did not actually reject 0.3.0-rc.4 (the host preflight compares with `includePrerelease: true`), but it would have rejected the 0.3.0 **stable** release.
 > `0.1.7 → 0.2.0`: a prerelease is only matched by a comparator of the same `[major,minor,patch]` tuple, so the old window resolved the runtime closure to `0.1.7-rc.2` (ADR-0007).
 > `0.2.0 → 0.2.1`: 0.7.0 still listed the official packages in `dependencies`, so on the 0.2.1 Desktop the profile closure was pinned to `0.2.0-rc.2`; the new 0.2.1 exact-version preflight judges the **package the profile actually resolves**, disables the whole `web` row → `ctx.web` is never provided → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web` (ADR-0008).
-> Fix: the official packages are now **peer + dev only** (the profile's `autoInstallPeers: false` keeps them out of the dependency closure) and resolve from the DSH installation at runtime, so one package works on both 0.2.0 and 0.2.1 hosts. **Existing Desktop installs must be removed and reinstalled** (hoisted official copies do not disappear by themselves); a reinstall restores the plugin row to factory config, so re-enter your settings once.
+> Fix: the official packages are now **peer + dev only** (the profile's `autoInstallPeers: false` keeps them out of the dependency closure) and resolve from the DSH installation at runtime. **Existing Desktop installs must be removed and reinstalled** (hoisted official copies do not disappear by themselves); a reinstall restores the plugin row to factory config, so re-enter your settings once.
 
 <a id="quickstart"></a>
 
@@ -115,13 +116,13 @@ Installing takes over the default search backend and uninstalling restores the d
 
 The `desktop` profile is managed exclusively by the Electron application. The desktop-bundled dsh command (menu-bar "Manage dsh command", or `resources\runtime\cli\bin\dsh.cmd`) allows only the `plugin` subcommands against the desktop profile — every other command (e.g. `--dump-config`) is refused. Install or update with the same `dsh plugin --profile desktop add …` or through the app's plugin management UI, then restart the app.
 
-<small>Note that pnpm 11's default 24-hour release-age gate blocks freshly published `0.2.1-rc.*` versions: the desktop profile's `pnpm-workspace.yaml` needs a `minimumReleaseAgeExclude` whitelist (same list as this repo) to resolve the newest prerelease ([ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)).</small>
+<small>Note that pnpm 11's default 24-hour release-age gate blocks the freshly published `0.3.0-rc.4`: the desktop profile's `pnpm-workspace.yaml` needs a `minimumReleaseAgeExclude` whitelist (same list as this repo) to resolve the newest prerelease ([ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md)).</small>
 
 <a id="config"></a>
 
 ## ⚙️ Configuration
 
-Settings are edited in the **Settings → Plugins → UM Web Search** card and persisted into the `config` of the profile patch's `um-web-search` row. The form is derived from the `Config` schema the plugin exports, and the fields that can take effect live are declared volatile (`enabled`, `defaultProvider`, `concurrency`, `cache`, `providers`) — saving needs no plugin remount and applies to the next search.
+Settings are edited in the **Settings → Plugins → UM Web Search** card and persisted into the `config` of the profile patch's `um-web-search` row. The form is derived from the `Config` schema the plugin exports, and the fields that can take effect live are declared volatile (`enabled`, `defaultProvider`, `concurrency`, `sourceTimeoutSeconds`, `cache`, `providers`) — saving needs no plugin remount and applies to the next search.
 
 ### 🌐 Global
 
@@ -132,6 +133,7 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `concurrency` | `1` | `1` = sequential fallback chain; `2–8` = fan out across every enabled source |
 | `cache.enabled` | `false` | In-memory result cache switch |
 | `cache.ttlSeconds` | `60` | How long one cached result stays fresh (1–86400 seconds) |
+| `sourceTimeoutSeconds` | `300` | How long one source may take before that attempt is abandoned (10–3600 seconds) |
 
 ### 🧱 Providers (`providers[]`, array index = priority)
 
@@ -150,13 +152,15 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `numResults` | Default result count 1–20 (Exa / DeepSeek default 5, Parallel default 10) |
 | `params` | Exa `searchType` (`auto` / `neural` / `keyword`); Parallel `mode` (`turbo` / `fast` / `basic` / `advanced`); DeepSeek `model` (default `deepseek-v4-flash`) and `maxUses` (default 5) |
 
+> 🔒 Custom endpoints must be public HTTP(S) URLs. Loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected at runtime, and anonymous MCP requests do not follow redirects. Expose a private proxy through a controlled public gateway or host network policy.
+
 > 📌 **Writing the array by hand** — array elements cannot be declared volatile (a schemastery constraint), so `providers` is volatile as a **whole array** and `cache` as a **whole object**; the settings service only writes them wholesale. Write the entire array when editing the provider list in a profile patch.
 
 ### 🎨 The settings card
 
 The Plugins page row first shows a one-line **effective strategy summary** (enabled sources in order → concurrency, or an "unavailable" note when everything is off). Expanding it renders the official `SettingsForm`:
 
-- **Master switch, default provider, concurrency, cache** — edited right in the row
+- **Master switch, default provider, concurrency, per-source max wait, cache** — edited right in the row
 - **Provider list** — each row carries a role badge (`Default` / `Fallback` / `Off`), ↑↓ ordering, an enable switch, and "Configure…"
 - **Provider details** — a modal that edits one provider's tiers, endpoints, keys, and parameters, with each key showing a **configured / not configured** badge
 
@@ -178,17 +182,19 @@ The Plugins page row first shows a one-line **effective strategy summary** (enab
 
 ### Concurrent mode (`concurrency > 1`)
 
-Every enabled source (provider × tier × key) runs in parallel, one source's failure does not affect the others, and the successes are merged with URL dedup. There is no "fallback" here — whether the free tier participates is its own switch's business.
+Every enabled source (provider × tier, one strategy-first key per tier) enters a bounded worker pool with at most `concurrency` sources in flight. One source's failure does not affect the others, and the successes are merged with URL dedup. There is no "fallback" here — whether the free tier participates is its own switch's business.
 
 ### What triggers a fallback
 
 | ✅ Triggers a fallback | ❌ Never falls back |
 | --- | --- |
-| 401 / 402 / 403 / 429 / 5xx (server-side rejection) | Aborts (`WEB_ABORTED`) |
-| | Missing credentials (`CREDENTIAL_MISSING`) |
+| 401 / 402 / 403 / 429 / 5xx (server-side rejection) | Caller cancellation (`WEB_ABORTED`) |
+| A per-source timeout (`sourceTimeoutSeconds` exhausted) | Missing credentials (`CREDENTIAL_MISSING`) |
 | | Client 4xx (including 422) |
 | | Contract errors (the response breaks the API shape) |
 | | Network failures |
+
+<small>A caller cancellation and a per-source timeout both surface as `WEB_ABORTED` but mean different things: the first stops the whole search, the second only says this one attempt is hopeless and the chain moves on to the next tier or provider. Neither is cached, and a concurrent search that lost a source to the ceiling skips the cache entirely — a partial answer must not be pinned for a whole TTL.</small>
 
 <small>The DeepSeek Official tier exposes no HTTP status, so it uses a three-way classification over the official class's message shape: a message containing `(HTTP NNN)` is judged by the table above; known non-degradable shapes (no `web_search_tool_result`, unprocessable body, `search request failed`, `credential resolution failed`) never degrade.</small>
 
@@ -224,7 +230,7 @@ Every enabled source (provider × tier × key) runs in parallel, one source's fa
 
 ## 🧪 Tests
 
-### 🖥️ Host suite (node:test, 175 cases)
+### 🖥️ Host suite (node:test, 218 cases)
 
 ```powershell
 pnpm test
@@ -232,9 +238,9 @@ pnpm test
 
 | File | Cases | Covers |
 | --- | --- | --- |
-| `tests/plugin.test.mjs` | 85 | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting and waterfall scoping |
-| `tests/boundary.test.mjs` | 37 | Boundaries and contracts: chain degradation, clamping, cache eviction, state-machine details, the manifest window |
-| `tests/render.test.mjs` | 47 | The browser half (`lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, and the pre-write validation contract |
+| `tests/plugin.test.mjs` | 109 | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting and waterfall scoping |
+| `tests/boundary.test.mjs` | 41 | Boundaries and contracts: chain degradation, clamping, endpoint safety, cache eviction, state-machine details, the manifest window |
+| `tests/render.test.mjs` | 62 | The browser half (`lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
 | `tests/version.test.mjs` | 6 | The dev version chain |
 
 ### 🎬 Visual interaction suite (Playwright, 16 cases)
@@ -289,6 +295,17 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | Settings fall back to factory defaults after reinstall | Uninstalling removes the `um-web-search` row and its `config`; re-enter providers and credential references once in **Settings → Plugins → UM Web Search** |
 | No code or patch-layer migration | The `cordis.patch.yml` row-override semantics, the `um-web-search` settings namespace, and the `web`-row takeover behaviour are unchanged |
 
+### 0.2.1 → 0.3.0 Desktop adaptation (ADR-0009)
+
+| Change | Effect |
+| --- | --- |
+| The support window moves to 0.3.0-rc.4 | `engines.dsh` and every `dsh-*` peer are now `>=0.3.0-rc.4 <0.4.0-0` (the `-0` sentinel blocks 0.4.0 prereleases: the host preflight compares with `includePrerelease: true`, so a bare `<0.4.0` would admit `0.4.0-rc.x`), cordis `>=4.2.1`, schemastery `>=3.20.1`; deployments that must stay on 0.2.x should stay on 0.7.1 |
+| Write-before-persist validation works on the 0.3 host | cordis 4.2.1 moved the fiber from `this` to the first argument of the `internal/config` waterfall. The old scope check always missed on 0.3, so cross-field validation silently stopped; this release recognizes both dispatch shapes |
+| Concurrent fan-out is bounded by real sources | Concurrent mode changed from provider × tier × key to provider × tier (one strategy-first key per paid tier), cutting the maximum request count from 18 to provider × tier while retaining the other keys for sequential fallback |
+| The result cache is LRU | A hit refreshes its recency and writes sweep expired entries, so a hot query is not evicted by colder entries |
+| The settings card is grouped and scale-aware | Behaviour and providers are separate groups; provider rows show endpoint summaries; hint text uses `rem` and unitless line-height; validation is a live region; the details modal mounts only while open and focuses its content |
+| When a reinstall is needed | A profile that never hoisted the old official packages (0.7.1 already uses peer/dev-only) can upgrade and restart directly; otherwise use **uninstall → reinstall** |
+
 <a id="adr"></a>
 
 ## 🏛️ Architecture decisions & research
@@ -303,6 +320,11 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | [ADR-0006](./.um.agents/constraints/ADR-0006-dsh-017-adaptation.md) | Adapting to DSH 0.1.7: the settings subsystem rewrite and the card rebuild on the official primitives |
 | [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) | Narrowing to the single DSH 0.2.0-rc.2 track: Desktop alignment and the semver prerelease resolution defect |
 | [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md) | Adapting to DSH 0.2.1-rc.2: official packages as peer/dev-only, dropping the profile dependency closure (the `waiting for web` root cause) |
+| [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) | Adapting to DSH 0.3.0-rc.4 and the full performance/visual pass: the dual waterfall contract, bounded fan-out, LRU cache, and the grouped settings card |
+| [ADR-0010](./.um.agents/constraints/ADR-0010-dependency-upgrade-leftovers.md) | Dependency upgrade and review leftovers: Playwright 1.66, the inert `order` removed from a keyed slot, a 29x cheaper cache copy, and 64-reference describe batching |
+| [ADR-0011](./.um.agents/constraints/ADR-0011-deep-review-fixes.md) | Deep-review fixes: client/Host alignment, uncached aborts, single degrade classifier, trailing credential probe, three-state credential badges |
+| [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | Leftover closure: a concurrency soft deadline so a hung source cannot block, and params edits preserving their original type |
+| [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | Per-source ceiling (5 min default, configurable 10-3600 s): raced enforcement, no leaked timer |
 | [Parallel API research dossier](./.um.agents/constraints/parallel-search-research.md) | The Parallel REST / MCP shape, its differences from Exa, and the open risks |
 | [Hardcoded-semantics index](./.um.agents/constraints/hardcode-index.md) | Every hardcoded value with a short path, to be synced one by one on upgrade |
 

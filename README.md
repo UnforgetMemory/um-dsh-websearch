@@ -4,7 +4,7 @@
 
 # 🌊 um-dsh-websearch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.0--rc.1%20%3C0.3.0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-175%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
+[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.4%20%3C0.4.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-218%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
 
 **为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供的多源网页搜索插件** —— 一个 provider 之下，让 Exa、Parallel 与 DeepSeek 官方一起出海 🌊
 
@@ -40,12 +40,12 @@
 - **🧭 多 provider 策略层** — `providers[]` 有序列表即优先级：每个数据源独立启停，`defaultProvider` 决定顺序链起点，主源被服务器拒绝时逐级降级
 - **🔀 付费 / 免费双档位 + 门控回退** — 每个数据源各带一个付费 REST 档与一个免密钥匿名 MCP 档，各自独立开关；跨档必须**同时满足**「耗尽密钥的方向开关」与「目标档位已开启」，绝不擅自降级
 - **🗝️ 多密钥策略** — 每个数据源可挂多条凭据引用，`ordered` 按序 / `random` 每次搜索洗牌；每把 key 单独控制 `allowFreeToPaid` / `allowPaidToFree`
-- **⚡ 并发扇出** — `concurrency > 1` 时一次搜索并发分发到全部启用源（provider × 档位 × key），结果按 URL 去重合并；`= 1` 保持顺序回退链
+- **⚡ 并发扇出** — `concurrency > 1` 时一次搜索以有界并发分发到全部启用源（provider × 档位，每档只用首选 key，最多 `concurrency` 个源在途），结果按 URL 去重合并；`= 1` 保持顺序回退链
 - **💾 乐观缓存** — 内存结果缓存，1–86400 秒 TTL、64 条上限，配置指纹变化即时失效
 - **🤖 DeepSeek 官方接入** — 伞内包装框架自带 `DeepSeekSearchProvider`（官方 API 对等、零协议漂移），从不以官方 id 注册，`WEB_DUPLICATE_PROVIDER` 永不触发
 - **🔒 凭据安全（`UM_WS_` 命名空间）** — 配置只存引用名，密钥本体留在凭据库或环境变量；引用默认带 `UM_WS_` 前缀与官方包隔离，旧引用值一次性拷贝迁移且**绝不删除**
-- **🎨 官方 primitives 设置卡** — 卡片整体重建在 DSH 官方 `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField` 之上：插件页行内直接渲染总开关、默认源、并发、缓存与 provider 列表，密钥值经官方凭据接口写入凭据库，密钥字面量绝不落设置文件
-- **🛡️ 写前双闸校验** — 宿主侧按 `this?.runtime` 的 `Config` 身份与插件名双重限定本插件行的预持久化瀑布 + 客户端保存前镜像校验：被拒绝的写入不会落盘，非法候选在离开浏览器前即被双语警示拦下，不会出现部分落盘
+- **🎨 官方 primitives 设置卡** — 卡片整体重建在 DSH 官方 `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField` 之上：插件页行内直接渲染总开关、默认源、并发、单源最久等待、缓存与 provider 列表，密钥值经官方凭据接口写入凭据库，密钥字面量绝不落设置文件
+- **🛡️ 写前双闸校验** — 宿主侧按 `this` / 首参 fiber 的 `Config` 身份与插件名双重限定本插件行的预持久化瀑布 + 客户端保存前镜像校验：被拒绝的写入不会落盘，非法候选在离开浏览器前即被双语警示拦下，不会出现部分落盘
 
 <a id="sources"></a>
 
@@ -68,13 +68,14 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 
 | 依赖 | 要求 |
 | --- | --- |
-| DeepSeek Harness | **≥ 0.2.0-rc.1 且 < 0.3.0**（已在 Desktop 0.2.1-rc.2 实测；0.1.7 系列不再支持，见 [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)） |
+| DeepSeek Harness | **≥ 0.3.0-rc.4 且 < 0.4.0-0**（已在 Desktop 0.3.0-rc.4 实测；0.2.x 与 0.1.7 系列不再支持，见 [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md)，旧窗口见 [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)） |
 | Node.js | ≥ 20 |
 
-> ⚠️ **为什么是 `>=0.2.0-rc.1 <0.3.0`，以及桌面升级后为什么要重装**
+> ⚠️ **为什么是 `>=0.3.0-rc.4 <0.4.0-0`，以及桌面升级后为什么要重装**
+> `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。0.8.4 同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。另注：旧窗口 `>=0.2.0-rc.1 <0.3.0` 实际**不会**拒绝 0.3.0-rc.4（宿主 preflight 用 `includePrerelease: true` 比较），但会拒绝 0.3.0 **稳定版**，故必须如实收窄。
 > `0.1.7 → 0.2.0`：预发布版只被同 `[major,minor,patch]` 元组的比较器命中，旧窗口会把运行时闭包解析到 0.1.7-rc.2（ADR-0007）。
 > `0.2.0 → 0.2.1`：0.7.0 仍把官方包写在 `dependencies`，在 0.2.1 桌面版下闭包被钉在 0.2.0-rc.2；0.2.1 新增的「精确版本」兼容性 preflight 按 **profile 实际解析到的副本**判定，把 `web` 行整行禁用 → `ctx.web` 缺席 → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web`（ADR-0008）。
-> 修复：官方包改为 **peer + dev-only**（profile 的 `autoInstallPeers: false` 使它们不进入依赖闭包），运行时由 DSH 安装目录提供，因此同一份包在 0.2.0 / 0.2.1 宿主都可用。**已安装旧版的桌面端必须「卸载 → 重装」**（hoisted 的官方副本不会自动消失）；重装会把插件行恢复为出厂配置，请在设置卡里重新填写一次。
+> 修复：官方包改为 **peer + dev-only**（profile 的 `autoInstallPeers: false` 使它们不进入依赖闭包），运行时由 DSH 安装目录提供。**已安装旧版的桌面端必须「卸载 → 重装」**（hoisted 的官方副本不会自动消失）；重装会把插件行恢复为出厂配置，请在设置卡里重新填写一次。
 
 <a id="quickstart"></a>
 
@@ -115,13 +116,13 @@ pnpm exec dsh plugin --profile web add github:UnforgetMemory/um-dsh-websearch
 
 desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（菜单栏「Manage dsh command」安装，或 `resources\runtime\cli\bin\dsh.cmd`）只放行 `plugin` 子命令，其余命令（如 `--dump-config`）对 desktop profile 一律拒绝。桌面端安装/更新即走上述同款 `dsh plugin --profile desktop add …`，或在应用的插件管理 UI 里操作；装完重启桌面应用生效。
 
-<small>注意 pnpm 11 默认的 24 小时 release-age 门会拦住刚发布的 `0.2.1-rc.*`：桌面 profile 的 `pnpm-workspace.yaml` 需要 `minimumReleaseAgeExclude` 白名单（本仓库同款列表）才能解析到最新预发布版（[ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)）。</small>
+<small>注意 pnpm 11 默认的 24 小时 release-age 门会拦住刚发布的 `0.3.0-rc.4`：桌面 profile 的 `pnpm-workspace.yaml` 需要 `minimumReleaseAgeExclude` 白名单（本仓库同款列表）才能解析到最新预发布版（[ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md)）。</small>
 
 <a id="config"></a>
 
 ## ⚙️ 配置
 
-设置在 **设置 → 插件 → UM 网页搜索** 卡片里编辑，落盘到 profile patch 中 `um-web-search` 行的 `config`。表单由插件导出的 `Config` schema 派生；可实时生效的字段声明为 volatile（`enabled`、`defaultProvider`、`concurrency`、`cache`、`providers`）——保存后无需重挂插件，下一次搜索即生效。
+设置在 **设置 → 插件 → UM 网页搜索** 卡片里编辑，落盘到 profile patch 中 `um-web-search` 行的 `config`。表单由插件导出的 `Config` schema 派生；可实时生效的字段声明为 volatile（`enabled`、`defaultProvider`、`concurrency`、`sourceTimeoutSeconds`、`cache`、`providers`）——保存后无需重挂插件，下一次搜索即生效。
 
 ### 🌐 全局
 
@@ -129,9 +130,10 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | --- | --- | --- |
 | `enabled` | `false` | 插件总开关 |
 | `defaultProvider` | `exa` | 顺序链起点（须为某 provider 的 `id`） |
-| `concurrency` | `1` | `1` = 顺序回退链；`2–8` = 并发扇出所有启用源 |
+| `concurrency` | `1` | `1` = 顺序回退链；`2–8` = 有界并发扇出所有启用源，最多同时运行对应数量的源 |
 | `cache.enabled` | `false` | 内存结果缓存开关 |
 | `cache.ttlSeconds` | `60` | 缓存保鲜时长（1–86400 秒） |
+| `sourceTimeoutSeconds` | `300` | 单个数据源最长允许耗时，超时即放弃该次尝试（10–3600 秒） |
 
 ### 🧱 Provider（`providers[]`，数组索引 = 优先级）
 
@@ -150,13 +152,15 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | `numResults` | 默认结果数 1–20（Exa / DeepSeek 默认 5，Parallel 默认 10） |
 | `params` | Exa `searchType`（`auto` / `neural` / `keyword`）；Parallel `mode`（`turbo` / `fast` / `basic` / `advanced`）；DeepSeek `model`（默认 `deepseek-v4-flash`）与 `maxUses`（默认 5） |
 
+> 🔒 自定义端点仅允许 HTTP(S) 公网地址；回环、私网、link-local、metadata 和非 HTTP(S) 地址会在运行时拒绝。匿名 MCP 请求也禁止重定向；需要内网代理时请通过受控的公网网关或宿主网络策略暴露。
+
 > 📌 **手写数组的注意点**：数组元素不能声明 volatile（schemastery 限制），所以 `providers` 是**整数组** volatile、`cache` 是**整对象** volatile，设置服务只能整体写入 —— 手工在 profile patch 里改 provider 列表时请一次写全整个数组。
 
 ### 🎨 设置卡界面
 
 插件页里该行先显示一行**有效策略摘要**（启用源顺序 → 并发数；全部关闭时提示不可用），展开后是官方 `SettingsForm`：
 
-- **总开关、默认源、并发、缓存** —— 行内直接编辑
+- **总开关、默认源、并发、单源最久等待、缓存** —— 行内直接编辑
 - **provider 列表** —— 每行带角色徽章（`默认` / `备用` / `停用`）、↑↓ 排序、启停开关与「详细配置…」
 - **详细配置** —— 在 Modal 里编辑单个 provider 的档位、端点、密钥与参数，每把 key 显示**已配置 / 未配置**徽章
 
@@ -178,17 +182,19 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 
 ### 并发模式（`concurrency > 1`）
 
-所有启用源（provider × 档位 × key）并行执行，单源失败不影响其他源，成功结果按 URL 去重合并。这里没有「回退」概念 —— 免费档是否参与由其自身开关决定。
+所有启用源（provider × 档位，每档只用首选 key）进入有界 worker pool，最多同时运行 `concurrency` 个源；单源失败不影响其他源，成功结果按 URL 去重合并。这里没有「回退」概念 —— 免费档是否参与由其自身开关决定。
 
 ### 什么会触发回退
 
 | ✅ 触发回退 | ❌ 永不回退 |
 | --- | --- |
-| 401 / 402 / 403 / 429 / 5xx（服务端拒绝） | 取消（`WEB_ABORTED`） |
-| | 密钥缺失（`CREDENTIAL_MISSING`） |
+| 401 / 402 / 403 / 429 / 5xx（服务端拒绝） | 调用方取消（`WEB_ABORTED`） |
+| 单源超时（`sourceTimeoutSeconds` 用尽） | 密钥缺失（`CREDENTIAL_MISSING`） |
 | | 客户端 4xx（含 422） |
 | | 契约错误（响应不符合 API 形状） |
 | | 网络失败 |
+
+<small>「调用方取消」与「单源超时」都是 `WEB_ABORTED`，但语义不同：前者是整次搜索停止（终态），后者只说明**这一次尝试**没救了，链会换下一个档位/数据源继续。两者都不进缓存；此外并发模式下只要有源因超时被放弃，本次合并结果整体不进缓存（部分答案不该被钉死整个 TTL）。</small>
 
 <small>DeepSeek 官方档不暴露 HTTP 状态，按其官方类的消息形态做三档分类：消息含 `(HTTP NNN)` 时按上表判定；已知不可降级形态（无 `web_search_tool_result`、unprocessable body、`search request failed`、`credential resolution failed`）不降级。</small>
 
@@ -224,7 +230,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 
 ## 🧪 测试
 
-### 🖥️ 主机测试（node:test，共 175 例）
+### 🖥️ 主机测试（node:test，共 218 例）
 
 ```powershell
 pnpm test
@@ -232,9 +238,9 @@ pnpm test
 
 | 文件 | 用例数 | 覆盖范围 |
 | --- | --- | --- |
-| `tests/plugin.test.mjs` | 85 | 策略状态机、缓存、降级语义、并发扇出、DeepSeek 包装、`UM_WS_` 迁移、`apply` 挂载与瀑布作用域 |
-| `tests/boundary.test.mjs` | 37 | 边界与契约：链式降级、clamp、缓存逐出、state machine 细节、manifest 窗口 |
-| `tests/render.test.mjs` | 47 | 浏览器半边（`lib/client.js`）在 React stub + 官方 primitives stub 上的渲染、path op 与写前校验契约 |
+| `tests/plugin.test.mjs` | 109 | 策略状态机、缓存、降级语义、并发扇出、DeepSeek 包装、`UM_WS_` 迁移、`apply` 挂载与瀑布作用域 |
+| `tests/boundary.test.mjs` | 41 | 边界与契约：链式降级、clamp、端点安全、缓存逐出、state machine 细节、manifest 窗口 |
+| `tests/render.test.mjs` | 62 | 浏览器半边（`lib/client.js`）在 React stub + 官方 primitives stub 上的渲染、path op、写前校验与保存竞态契约 |
 | `tests/version.test.mjs` | 6 | dev 版本链路 |
 
 ### 🎬 视觉交互测试（Playwright，共 16 例）
@@ -289,6 +295,17 @@ pnpm dev:version:reset    # 还原为基版
 | 重装后设置回落出厂 | 卸载会移除 `um-web-search` 行及其 `config`；重装后请在 **设置 → 插件 → UM 网页搜索** 重新填写一次 providers / 密钥引用 |
 | 无代码或补丁层迁移 | `cordis.patch.yml` 的行覆盖语义、设置命名空间 `um-web-search`、`web` 行接管行为均不变 |
 
+### 0.2.1 → 0.3.0 桌面版适配（ADR-0009）
+
+| 变更 | 影响 |
+| --- | --- |
+| 支持窗口收窄到 0.3.0-rc.4 | `engines.dsh` 与全部 `dsh-*` peer 改为 `>=0.3.0-rc.4 <0.4.0-0`（`-0` 哨兵挡住 0.4.0 预发布：宿主 preflight 用 `includePrerelease: true`，裸 `<0.4.0` 会放行 `0.4.0-rc.x`），cordis `>=4.2.1`、schemastery `>=3.20.1`；仍停留在 0.2.x 桌面端的部署请留在 0.7.1 |
+| 写前校验在 0.3 宿主上真正生效 | cordis 4.2.1 改了 `internal/config` 瀑布形态（fiber 从 `this` 移到首参），旧代码的作用域判别在 0.3 上恒不匹配 → 校验静默失效；本版同时识别两种形态 |
+| 并发扇出收敛 | 并发模式由「provider × 档位 × key」改为「provider × 档位（每档只用首选 key）」，一次搜索的上游请求数最多从 18 降到「启用 provider 数 × 启用档位数」；其余 key 仍作为顺序回退 |
+| 结果缓存改 LRU | 命中会刷新新鲜度，过期条目在写入时被清扫；热点查询不再被冷条目挤掉 |
+| 设置卡重排 | 表单分为「运行行为」与「数据源」两组，数据源行显示档位端点摘要；提示文字改用 `rem` 随系统文字缩放；校验横幅改为实时区域；详细配置弹窗仅在打开时挂载并自动聚焦内容 |
+| 无需重装即可生效的条件 | 若 profile 里没有 hoist 过官方包（0.7.1 起即如此），直接升级并重启即可；否则仍走「卸载 → 重装」 |
+
 <a id="adr"></a>
 
 ## 🏛️ 架构决策与调研
@@ -303,6 +320,11 @@ pnpm dev:version:reset    # 还原为基版
 | [ADR-0006](./.um.agents/constraints/ADR-0006-dsh-017-adaptation.md) | DSH 0.1.7 适配：设置子系统重写 + 官方 primitives 卡片重建 |
 | [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) | DSH 0.2.0-rc.2 单线收窄：桌面版对齐 + semver 预发布解析缺陷修复 |
 | [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md) | DSH 0.2.1-rc.2 适配：官方包 peer/dev-only，消除 profile 依赖闭包（`waiting for web` 根因） |
+| [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) | DSH 0.3.0-rc.4 适配 + 全面性能与视觉优化：`internal/config` 双契约、并发扇出收敛、缓存 LRU、设置卡重排 |
+| [ADR-0010](./.um.agents/constraints/ADR-0010-dependency-upgrade-leftovers.md) | 依赖升级与审查遗留项收口：Playwright 1.66、keyed slot 的 order 移除、缓存拷贝 29×、describe 64 分批 |
+| [ADR-0011](./.um.agents/constraints/ADR-0011-deep-review-fixes.md) | 全深度审查修复：client/Host 语义对齐、abort 不缓存、降级单一裁决、prime 尾沿重跑、凭据三态 |
+| [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | 遗留收口：并发软期限（挂死源不再阻塞）、params 按原类型还原 |
+| [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | 单源最久等待（默认 5 分钟，可配置 10–3600s）：竞速式截断、不残留计时器 |
 | [Parallel 接口调研档案](./.um.agents/constraints/parallel-search-research.md) | Parallel REST / MCP 的形态对照、与 Exa 的差异与风险点 |
 | [硬编码语义索引](./.um.agents/constraints/hardcode-index.md) | 全部硬编码值的短路径登记表，升级时按短路径逐处同步 |
 
