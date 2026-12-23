@@ -27,6 +27,7 @@
 - [🔐 凭据](#credentials)
 - [🩺 故障排查](#troubleshooting)
 - [🧪 测试](#tests)
+- [🛠️ 开发与验证](#development)
 - [🧩 开发版本](#devversions)
 - [🚚 迁移说明](#migration)
 - [🏛️ 架构决策与调研](#adr)
@@ -41,7 +42,7 @@
 - **🔀 付费 / 免费双档位 + 门控回退** — 每个数据源各带一个付费 REST 档与一个免密钥匿名 MCP 档，各自独立开关；跨档必须**同时满足**「耗尽密钥的方向开关」与「目标档位已开启」，绝不擅自降级
 - **🗝️ 多密钥策略** — 每个数据源可挂多条凭据引用，`ordered` 按序 / `random` 每次搜索洗牌；每把 key 单独控制 `allowFreeToPaid` / `allowPaidToFree`
 - **⚡ 并发扇出** — `concurrency > 1` 时一次搜索以有界并发分发到全部启用源（provider × 档位，每档只用首选 key，最多 `concurrency` 个源在途），结果按 URL 去重合并；`= 1` 保持顺序回退链
-- **💾 乐观缓存** — 内存结果缓存，1–86400 秒 TTL、64 条上限，配置指纹变化即时失效
+- **💾 乐观缓存** — 内存结果缓存，1–86400 秒 TTL、64 条上限，配置或凭据变化即时失效
 - **🤖 DeepSeek 官方接入** — 伞内包装框架自带 `DeepSeekSearchProvider`（官方 API 对等、零协议漂移），从不以官方 id 注册，`WEB_DUPLICATE_PROVIDER` 永不触发
 - **🔒 凭据安全（`UM_WS_` 命名空间）** — 配置只存引用名，密钥本体留在凭据库或环境变量；引用默认带 `UM_WS_` 前缀与官方包隔离，旧引用值一次性拷贝迁移且**绝不删除**
 - **🎨 官方 primitives 设置卡** — 卡片整体重建在 DSH 官方 `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField` 之上：插件页行内直接渲染总开关、默认源、并发、单源最久等待、缓存与 provider 列表，密钥值经官方凭据接口写入凭据库，密钥字面量绝不落设置文件
@@ -59,7 +60,7 @@
 
 <small>
 MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；Parallel 端在 `initialize` 后额外发送 `notifications/initialized`。
-结果片段双上限：请求侧 700 字符、本地留存 800 字符。REST 侧 `numResults` 由服务端截断（Exa 1–10、Parallel 1–20）。
+结果片段双上限：请求侧 700 字符、本地留存 800 字符。REST 请求构造器在发送前截断 `numResults`（Exa / Parallel 均为 1–10）。
 </small>
 
 <a id="requirements"></a>
@@ -72,7 +73,7 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 | Node.js | ≥ 20 |
 
 > ⚠️ **为什么是 `>=0.3.0-rc.4 <0.4.0-0`，以及桌面升级后为什么要重装**
-> `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。0.8.4 同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。另注：旧窗口 `>=0.2.0-rc.1 <0.3.0` 实际**不会**拒绝 0.3.0-rc.4（宿主 preflight 用 `includePrerelease: true` 比较），但会拒绝 0.3.0 **稳定版**，故必须如实收窄。
+> `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。当前实现同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。另注：旧窗口 `>=0.2.0-rc.1 <0.3.0` 实际**不会**拒绝 0.3.0-rc.4（宿主 preflight 用 `includePrerelease: true` 比较），但会拒绝 0.3.0 **稳定版**，故必须如实收窄。
 > `0.1.7 → 0.2.0`：预发布版只被同 `[major,minor,patch]` 元组的比较器命中，旧窗口会把运行时闭包解析到 0.1.7-rc.2（ADR-0007）。
 > `0.2.0 → 0.2.1`：0.7.0 仍把官方包写在 `dependencies`，在 0.2.1 桌面版下闭包被钉在 0.2.0-rc.2；0.2.1 新增的「精确版本」兼容性 preflight 按 **profile 实际解析到的副本**判定，把 `web` 行整行禁用 → `ctx.web` 缺席 → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web`（ADR-0008）。
 > 修复：官方包改为 **peer + dev-only**（profile 的 `autoInstallPeers: false` 使它们不进入依赖闭包），运行时由 DSH 安装目录提供。**已安装旧版的桌面端必须「卸载 → 重装」**（hoisted 的官方副本不会自动消失）；重装会把插件行恢复为出厂配置，请在设置卡里重新填写一次。
@@ -82,8 +83,16 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 ## 🚀 快速开始
 
 ```powershell
-pnpm exec dsh plugin --profile web add <本仓库路径>        # 本地 checkout
-pnpm exec dsh plugin --profile web add github:UnforgetMemory/um-dsh-websearch
+# 如果 Desktop 未把 dsh 加入 PATH，直接使用随应用安装的 CLI
+$dsh = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+& $dsh plugin --profile web add (Get-Location).Path                 # 本地 checkout
+& $dsh plugin --profile web add github:UnforgetMemory/um-dsh-websearch
+```
+
+如果 `dsh` 已在 PATH 中，也可以使用简写：
+
+```powershell
+dsh plugin --profile web add <本仓库路径>
 ```
 
 安装后重启，在 **设置 → 插件 → UM 网页搜索** 打开 `enabled`（出厂默认关闭）。
@@ -149,10 +158,12 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | `keys[].enabled` | 该密钥启停 |
 | `keys[].allowFreeToPaid` / `.allowPaidToFree` | 该密钥的双向跨档门控开关 |
 | `keysStrategy` | `ordered`（数组序）/ `random`（每次搜索洗牌） |
-| `numResults` | 默认结果数 1–20（Exa / DeepSeek 默认 5，Parallel 默认 10） |
+| `numResults` | 默认结果数 1–20（Exa / DeepSeek 默认 5，Parallel 默认 10）；REST 请求构造器会对 Exa / Parallel 截断到 1–10 |
 | `params` | Exa `searchType`（`auto` / `neural` / `keyword`）；Parallel `mode`（`turbo` / `fast` / `basic` / `advanced`）；DeepSeek `model`（默认 `deepseek-v4-flash`）与 `maxUses`（默认 5） |
 
-> 🔒 自定义端点仅允许 HTTP(S) 公网地址；回环、私网、link-local、metadata 和非 HTTP(S) 地址会在运行时拒绝。匿名 MCP 请求也禁止重定向；需要内网代理时请通过受控的公网网关或宿主网络策略暴露。
+> 🔒 自定义端点必须使用 HTTP(S)；字面量回环、私网、link-local、metadata 和非 HTTP(S) 地址会在运行时拒绝。匿名 MCP 请求也禁止重定向；需要内网代理时请通过受控的公网网关或宿主网络策略暴露。
+
+> 部署边界：域名解析到私网地址或 DNS rebinding 需要由宿主、代理或防火墙的出站 allowlist 继续限制；插件层不替代网络出口策略。
 
 > 📌 **手写数组的注意点**：数组元素不能声明 volatile（schemastery 限制），所以 `providers` 是**整数组** volatile、`cache` 是**整对象** volatile，设置服务只能整体写入 —— 手工在 profile patch 里改 provider 列表时请一次写全整个数组。
 
@@ -220,11 +231,13 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | `web_fetch` 报 `WEB_PROVIDER_AMBIGUOUS` | profile 的 `web` 行 `fetchProvider` 被漏写删除（patch 整体替换语义）。重述该行全部键 |
 | 两个 provider id 同时可用且未配置 `searchProvider` | 本插件注册 `um-web-search` 与兼容别名 `exa` 且共享可用性；seam 按「多可用且未配置 → 报错」而非先到先得。手工挂载必须显式写 `searchProvider` |
 | 设置卡保存被拒并弹出双语警示 | 客户端写前校验拦下了非法候选（重复 / 空白的 provider id、重复 / 非法的 key 引用、越界并发、不在列表中的默认源）。按提示修正后重试 —— 被拒保存不会部分落盘 |
+| 参数编辑被拒或保存后提示参数无效 | 数字、布尔值或 JSON 参数无法还原为原有类型；修正输入后再保存，卡片会保留草稿而不会写入字符串 |
+| 自定义端点显示不可用 | 端点必须是 HTTP(S) 地址；字面量回环、私网、link-local、metadata 和非 HTTP(S) 目标会被拒绝。需要内网服务时使用受控公网网关 |
 | 已存 `providers` 显示为内置默认并带双语警示 | 存的值是对象而非数组（旧格式或其他插件写入）。卡片以内置三源回退渲染，并拒绝保留该形状的保存 |
 | 配好了数据源但仍报不可用 | 依次检查：总开关、provider `enabled`、档位开关、密钥是否存在且未被环境变量遮蔽为只读 |
 | 想换回官方搜索后端 | 卸载本插件（bundle 层随包移除即回退 `deepseek-official`），或在 profile patch 显式写 `web` 行 |
 
-<small>组合验证：`pnpm exec dsh --profile web --dump-config | Select-String um-web-search`。运行时语义：`searchProvider` 在 WebRuntime 构造期读取，`enabled` 开关热切换只控制可用性。</small>
+<small>组合验证（未加入 PATH 时先执行前文的 `$dsh = …`）：`& $dsh --profile web --dump-config | Select-String um-web-search`。运行时语义：`searchProvider` 在 WebRuntime 构造期读取，`enabled` 开关热切换只控制可用性。</small>
 
 <a id="tests"></a>
 
@@ -254,6 +267,37 @@ pnpm test:visual:update    # 刷新快照基线
 - 覆盖插件自有的组合与交互（挂载时机、暂存与保存的 path op、provider 排序、密钥写入与徽章、校验阻断）；官方组件自身的像素不在断言范围内
 - 更新快照基线前，改过 fixture 需先跑 `node tests/render-visual.mjs` 重新生成页面
 
+<a id="development"></a>
+
+## 🛠️ 开发与验证
+
+在仓库根目录运行完整开发门禁：
+
+```powershell
+pnpm install
+pnpm exec prettier --check .
+pnpm test
+pnpm test:visual
+pnpm pack --dry-run --json
+pnpm audit --audit-level=high
+```
+
+本地 checkout 可以直接 link 到 DSH 的 `web` profile：
+
+```powershell
+$dsh = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+& $dsh plugin --profile web add (Get-Location).Path
+& $dsh plugin --profile web list --depth 0 --json
+& $dsh --profile web --dump-config |
+  Select-String -Pattern 'um-dsh-websearch|um-web-search|searchProvider|fetchProvider' -Context 1,1
+```
+
+组合配置应包含 `um-web-search`，并显示 `searchProvider: um-web-search` 与
+`fetchProvider: http`。修改 link 目录后，重新组合 profile，再刷新或重启 DSH Web
+页面；不要把 `dsh --dump-config --help` 当作合法命令，配置导出不接受 app 参数。
+
+> 视觉测试使用项目自带的最小 React / primitives 桩，验证插件自己的组合与交互；它不替代真实 DSH 页面中的框架组件像素检查。
+
 <a id="devversions"></a>
 
 ## 🧩 开发版本
@@ -261,7 +305,7 @@ pnpm test:visual:update    # 刷新快照基线
 dev 构建使用「基版 + 版本码」方案：
 
 ```powershell
-pnpm dev:version          # 生成形如 0.7.0.20260829102301（基版 + 14 位 yyyyMMddHHmmss）
+pnpm dev:version          # 生成形如 <base>.<yyyyMMddHHmmss>（基版 + 14 位版本码）
 pnpm dev:version:reset    # 还原为基版
 ```
 
@@ -272,6 +316,8 @@ pnpm dev:version:reset    # 还原为基版
 <a id="migration"></a>
 
 ## 🚚 迁移说明
+
+> 以下小节记录历史版本迁移。新安装请以“环境要求”和“快速开始”为准。
 
 ### 0.6.x → 0.7.0
 

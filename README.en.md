@@ -27,6 +27,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 - [🔐 Credentials](#credentials)
 - [🩺 Troubleshooting](#troubleshooting)
 - [🧪 Tests](#tests)
+- [🛠️ Development & verification](#development)
 - [🧩 Development versions](#devversions)
 - [🚚 Migration](#migration)
 - [🏛️ Architecture decisions & research](#adr)
@@ -41,7 +42,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 - **🔀 Paid / free tiers with gated fallback** — every source carries a paid REST tier and a keyless anonymous MCP tier, each with its own switch; a tier fallback requires BOTH the exhausted key's direction switch AND the target tier being on, so it never degrades on its own
 - **🗝️ Multi-key strategies** — each source can hold several credential references, used `ordered` (array order) or `random` (shuffled per search), with per-key `allowFreeToPaid` / `allowPaidToFree` switches
 - **⚡ Concurrent fan-out** — with `concurrency > 1` one search enters a bounded worker pool across every enabled source (provider × tier, one strategy-first key per tier, at most `concurrency` sources in flight) and the successes are merged with URL dedup; `= 1` keeps the sequential fallback chain
-- **💾 Optimistic cache** — an in-memory result cache with a 1–86400s TTL and a 64-entry cap, invalidated the moment the configuration fingerprint changes
+- **💾 Optimistic cache** — an in-memory result cache with a 1–86400s TTL and a 64-entry cap, invalidated when configuration or credentials change
 - **🤖 DeepSeek Official integration** — the umbrella wraps the framework's own `DeepSeekSearchProvider` (API parity, zero protocol drift) and never registers under the official id, so `WEB_DUPLICATE_PROVIDER` cannot fire
 - **🔒 Credential safety (`UM_WS_` namespace)** — the configuration stores reference names only; key literals stay in the credential store or the environment. References default to the `UM_WS_` prefix, isolated from the official packages, and legacy values are copied once and **never deleted**
 - **🎨 Official-primitives settings card** — the card is rebuilt on DSH's own `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField`: the Plugins page row renders the master switch, default provider, concurrency, per-source max wait, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
@@ -59,7 +60,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 
 <small>
 MCP transport speaks protocol version `2025-06-18` (JSON-RPC over streamable HTTP); the Parallel side additionally sends `notifications/initialized` after `initialize`.
-Snippet caps are twofold: 700 characters on the request side, 800 characters retained locally. REST `numResults` is clamped server-side (Exa 1–10, Parallel 1–20).
+Snippet caps are twofold: 700 characters on the request side, 800 characters retained locally. The REST request builder clamps `numResults` before sending (1–10 for both Exa and Parallel).
 </small>
 
 <a id="requirements"></a>
@@ -72,7 +73,7 @@ Snippet caps are twofold: 700 characters on the request side, 800 characters ret
 | Node.js | ≥ 20 |
 
 > ⚠️ **Why the window is `>=0.3.0-rc.4 <0.4.0-0`, and why a Desktop upgrade needs a reinstall**
-> `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. 0.8.4 accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2). The old `>=0.2.0-rc.1 <0.3.0` window did not actually reject 0.3.0-rc.4 (the host preflight compares with `includePrerelease: true`), but it would have rejected the 0.3.0 **stable** release.
+> `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. The current implementation accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2). The old `>=0.2.0-rc.1 <0.3.0` window did not actually reject 0.3.0-rc.4 (the host preflight compares with `includePrerelease: true`), but it would have rejected the 0.3.0 **stable** release.
 > `0.1.7 → 0.2.0`: a prerelease is only matched by a comparator of the same `[major,minor,patch]` tuple, so the old window resolved the runtime closure to `0.1.7-rc.2` (ADR-0007).
 > `0.2.0 → 0.2.1`: 0.7.0 still listed the official packages in `dependencies`, so on the 0.2.1 Desktop the profile closure was pinned to `0.2.0-rc.2`; the new 0.2.1 exact-version preflight judges the **package the profile actually resolves**, disables the whole `web` row → `ctx.web` is never provided → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web` (ADR-0008).
 > Fix: the official packages are now **peer + dev only** (the profile's `autoInstallPeers: false` keeps them out of the dependency closure) and resolve from the DSH installation at runtime. **Existing Desktop installs must be removed and reinstalled** (hoisted official copies do not disappear by themselves); a reinstall restores the plugin row to factory config, so re-enter your settings once.
@@ -82,8 +83,16 @@ Snippet caps are twofold: 700 characters on the request side, 800 characters ret
 ## 🚀 Quick start
 
 ```powershell
-pnpm exec dsh plugin --profile web add <path-to-this-repo>        # local checkout
-pnpm exec dsh plugin --profile web add github:UnforgetMemory/um-dsh-websearch
+# If Desktop has not added dsh to PATH, use the bundled CLI
+$dsh = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+& $dsh plugin --profile web add (Get-Location).Path                 # local checkout
+& $dsh plugin --profile web add github:UnforgetMemory/um-dsh-websearch
+```
+
+If `dsh` is already on PATH, the shorthand works too:
+
+```powershell
+dsh plugin --profile web add <path-to-this-repo>
 ```
 
 Restart, then turn on `enabled` under **Settings → Plugins → UM Web Search** (it ships off).
@@ -149,10 +158,12 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `keys[].enabled` | Enable this key |
 | `keys[].allowFreeToPaid` / `.allowPaidToFree` | This key's two-way cross-tier gate switches |
 | `keysStrategy` | `ordered` (array order) / `random` (shuffled per search) |
-| `numResults` | Default result count 1–20 (Exa / DeepSeek default 5, Parallel default 10) |
+| `numResults` | Default result count 1–20 (Exa / DeepSeek default 5, Parallel default 10); the REST builders clamp Exa / Parallel to 1–10 |
 | `params` | Exa `searchType` (`auto` / `neural` / `keyword`); Parallel `mode` (`turbo` / `fast` / `basic` / `advanced`); DeepSeek `model` (default `deepseek-v4-flash`) and `maxUses` (default 5) |
 
-> 🔒 Custom endpoints must be public HTTP(S) URLs. Loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected at runtime, and anonymous MCP requests do not follow redirects. Expose a private proxy through a controlled public gateway or host network policy.
+> 🔒 Custom endpoints must use HTTP(S). Literal loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected at runtime, and anonymous MCP requests do not follow redirects. Expose a private proxy through a controlled public gateway or host network policy.
+
+> Deployment boundary: DNS names that resolve to private addresses and DNS rebinding still require an egress allowlist in the host, proxy, or firewall; the plugin check does not replace network egress policy.
 
 > 📌 **Writing the array by hand** — array elements cannot be declared volatile (a schemastery constraint), so `providers` is volatile as a **whole array** and `cache` as a **whole object**; the settings service only writes them wholesale. Write the entire array when editing the provider list in a profile patch.
 
@@ -220,11 +231,13 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 | `web_fetch` fails with `WEB_PROVIDER_AMBIGUOUS` | The profile's `web` row lost its `fetchProvider` (the patch-replaces-whole-config semantics). Restate every key of that row |
 | Two provider ids are usable and no `searchProvider` is set | This plugin registers `um-web-search` and the legacy alias `exa`, sharing one availability; the seam follows "several usable and none configured → error" rather than first-come-first-served. A hand-mounted deployment must write `searchProvider` explicitly |
 | A settings-card save is refused with a bilingual warning | The client-side pre-write validation stopped a doomed candidate (duplicate or blank provider ids, duplicate or invalid key references, an out-of-range concurrency, a default provider that names nothing). Fix it as shown and retry — a refused save never lands partially |
+| A parameter edit is refused or marked invalid | A number, boolean, or JSON parameter could not be restored to its stored type; correct the input and save again. The card keeps the draft instead of writing a string |
+| A custom endpoint is unavailable | Endpoints must use HTTP(S); literal loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected. Expose a private service through a controlled public gateway |
 | The stored `providers` shows the built-in defaults plus a bilingual warning | The stored value is an object rather than an array (an older format or a foreign writer). The card renders the built-in fallback and refuses a save that would leave that shape standing |
 | Sources are configured but search is still unavailable | Check in order: the master switch, each provider's `enabled`, the tier switches, and whether the key exists and is not shadowed read-only by an environment variable |
 | You want the official search backend back | Uninstall this plugin (removing the bundle layer restores `deepseek-official`), or write the `web` row explicitly in the profile patch |
 
-<small>Verify the composition: `pnpm exec dsh --profile web --dump-config | Select-String um-web-search`. Runtime semantics: `searchProvider` is read while the WebRuntime is constructed, so the `enabled` switch toggles availability live only.</small>
+<small>Verify the composition (run the earlier `$dsh = …` first when it is not on PATH): `& $dsh --profile web --dump-config | Select-String um-web-search`. Runtime semantics: `searchProvider` is read while the WebRuntime is constructed, so the `enabled` switch toggles availability live only.</small>
 
 <a id="tests"></a>
 
@@ -254,6 +267,39 @@ pnpm test:visual:update    # refresh the snapshot baselines
 - it covers this plugin's own composition and behaviour (mount gating, staged drafts and the save's path ops, provider ordering, key writes and badges, validation blocking); the framework components' own pixels are out of scope
 - after changing the fixture, regenerate the page with `node tests/render-visual.mjs` before refreshing the baselines
 
+<a id="development"></a>
+
+## 🛠️ Development & verification
+
+Run the complete development gates from the repository root:
+
+```powershell
+pnpm install
+pnpm exec prettier --check .
+pnpm test
+pnpm test:visual
+pnpm pack --dry-run --json
+pnpm audit --audit-level=high
+```
+
+Link a local checkout into the DSH `web` profile for a live composition check:
+
+```powershell
+$dsh = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
+& $dsh plugin --profile web add (Get-Location).Path
+& $dsh plugin --profile web list --depth 0 --json
+& $dsh --profile web --dump-config |
+  Select-String -Pattern 'um-dsh-websearch|um-web-search|searchProvider|fetchProvider' -Context 1,1
+```
+
+The composed profile should contain `um-web-search`, with
+`searchProvider: um-web-search` and `fetchProvider: http`. After changing the
+linked checkout, recompose the profile, then refresh or restart the DSH Web
+page. Do not pass `--help` to `dsh --dump-config`; config dumps do not accept
+app arguments.
+
+> The visual suite uses the project's minimal React / primitives stubs. It verifies this plugin's composition and interaction, not the framework components' pixels in a live DSH page.
+
 <a id="devversions"></a>
 
 ## 🧩 Development versions
@@ -261,7 +307,7 @@ pnpm test:visual:update    # refresh the snapshot baselines
 Dev builds use a base-version + version-code scheme:
 
 ```powershell
-pnpm dev:version          # produces something like 0.7.0.20260829102301 (base + a 14-digit yyyyMMddHHmmss code)
+pnpm dev:version          # produces <base>.<yyyyMMddHHmmss> (base + a 14-digit code)
 pnpm dev:version:reset    # return to the base version
 ```
 
@@ -272,6 +318,8 @@ pnpm dev:version:reset    # return to the base version
 <a id="migration"></a>
 
 ## 🚚 Migration
+
+> The sections below are historical migration notes. For new installs, use “Requirements” and “Quick start”.
 
 ### 0.6.x → 0.7.0
 
