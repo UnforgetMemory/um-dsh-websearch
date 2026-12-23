@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh the bilingual README with the current DSH 0.3.0-rc.4 setup,
+  development verification, bounded concurrency, endpoint safety, and the
+  `numResults` contract; align the user patch template with the current
+  support window.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
