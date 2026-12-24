@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
  * its two field specs): the real one cannot be imported here because the
  * published bundle imports CSS modules and `@deepseek-ai/dsh-client-store`,
  * neither of which resolves outside a browser bundle. The copy below mirrors
- * the published `@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.4` form-model
+ * the published `@deepseek-ai/dsh-client-ui-primitives@0.4.0-alpha.1` form-model
  * contract as a test-only mirror contract, because the card's staged-draft
  * semantics (one `mutate` for every scalar op, blank write-only drafts dropped,
  * the staged baseline as the revision fence) ARE what these tests assert.
@@ -76,7 +76,7 @@ const jsxRuntime = {
 };
 
 // ---- SettingsFormModel: mirror of the official primitives' form model. ----
-/** Whole-number field spec. Mirrors `settingsNumberField` (lib/index.js:7255). */
+/** Whole-number field spec. Mirrors ui-primitives settingsNumberField (src/client/settings-form/form-model.ts:147-160). */
 function settingsNumberField(field) {
 	return {
 		field,
@@ -89,7 +89,7 @@ function settingsNumberField(field) {
 		},
 	};
 }
-/** Free-text field spec. Mirrors `settingsTextField` (lib/index.js:7276). */
+/** Free-text field spec. Mirrors ui-primitives settingsTextField (src/client/settings-form/form-model.ts:168-177). */
 function settingsTextField(field) {
 	return {
 		field,
@@ -117,7 +117,7 @@ function createSnapshotStore(initial) {
 		},
 	};
 }
-/** Staged edits over one scope. Mirrors `SettingsFormModel` (lib/index.js:7296). */
+/** Staged edits over one scope. Mirrors ui-primitives SettingsFormModel (src/client/settings-form/form-model.ts:186-384). */
 class SettingsFormModel {
 	constructor(scope, specs, secrets = []) {
 		this.scope = scope;
@@ -773,8 +773,12 @@ test("module: exports the namespace constants, the five services, and apply", ()
 	assert.equal(cardModule.NS, "um-dsh-websearch");
 	assert.equal(cardModule.SLOT, "plugins.row.config");
 	assert.equal(cardModule.ROW_KEY, "um-dsh-websearch#um-web-search");
-	assert.deepEqual(cardModule.inject, ["slots", "locale", "configForms", "remote", "remote.credentials"]);
+	assert.deepEqual(cardModule.inject, ["slots", "locale", "configForms", "remote", "remote:credentials"]);
 	assert.equal(cardModule.inject.length, 5, "exactly the five services the card reads");
+	assert.ok(
+		cardModule.inject.every((key) => !key.includes(".")),
+		"associated service keys use ':' rather than the deprecated '.' separator",
+	);
 	assert.equal(typeof cardModule.apply, "function");
 	assert.deepEqual(Object.keys(cardModule).sort(), ["NS", "ROW_KEY", "SETTINGS_NS", "SLOT", "apply", "inject"]);
 });
