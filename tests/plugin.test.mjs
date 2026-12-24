@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Context as CordisContext } from "@deepseek-ai/cordis";
 import * as pkg from "../lib/index.js";
 
 // ---- test harness --------------------------------------------------------
@@ -1085,6 +1086,46 @@ test("apply: a foreign row is never validated under either dispatch convention",
 	);
 });
 
+test("apply: real cordis engine dispatches internal/config to our guard on own fibers only", async () => {
+	const root = new CordisContext();
+	const registered = [];
+	root.provide("web", {
+		registerSearchProvider: (provider) => {
+			registered.push(provider);
+			return () => {};
+		},
+	});
+	const ownPlugin = { name: pkg.name, apply: pkg.apply, Config: pkg.Config, inject: pkg.inject };
+	const fiber = root.plugin(ownPlugin, { enabled: true, providers: [exaEntry()] });
+	try {
+		await fiber;
+		assert.deepEqual(
+			registered.map((provider) => provider.id),
+			["um-web-search", "exa"],
+		);
+		const resolved = fiber.resolveConfig({ enabled: true, defaultProvider: "exa", providers: [exaEntry()] });
+		// `.volatile()` fields resolve to cosmokit refs (`config.<field>.get()`), not bare values.
+		assert.equal(resolved.defaultProvider.get(), "exa");
+		assert.equal(resolved.concurrency.get(), 1, "the real schema pipeline fills defaults after the guard passes");
+		assert.throws(
+			() => fiber.resolveConfig({ providers: [exaEntry(), { ...exaEntry() }] }),
+			/duplicate provider id "exa"/u,
+		);
+		const foreignPlugin = { name: "llm-pi-ai", apply: () => {} };
+		const foreignFiber = root.plugin(foreignPlugin, {});
+		try {
+			await foreignFiber;
+			const foreignRaw = { providers: { magpie: { baseURL: "https://example.invalid" } } };
+			assert.deepEqual(foreignFiber.resolveConfig(foreignRaw), foreignRaw);
+		} finally {
+			await foreignFiber.dispose();
+		}
+	} finally {
+		await fiber.dispose();
+		await root.fiber.dispose();
+	}
+});
+
 test("apply: the waterfall is scoped to this plugin, so foreign rows pass untouched", () => {
 	const { events } = applyWithConfig({ enabled: true, providers: [exaEntry()] }, {});
 	const handler = events.get("internal/config");
@@ -2034,6 +2075,43 @@ test("deepseek: the wrapper is told the apiVersion and maxTokens it requires (AD
 	assert.equal(result.sources[0].url, "https://v.example/");
 	assert.equal(headers["anthropic-version"], "2023-06-01", "the version header is sent");
 	assert.equal(body.max_tokens, 4096, "max_tokens is a positive integer, never undefined");
+});
+
+test("deepseek: the wrapper sends max_uses and both api-key headers, falling back on invalid maxUses", async () => {
+	const wireWithParams = async (params) => {
+		const entry = { ...DEEPSEEK_ENTRY(), params: { model: "deepseek-v4-flash", ...params } };
+		const config = { enabled: true, providers: [entry] };
+		const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" } });
+		let headers;
+		let body;
+		await withFetch(
+			async (_url, init) => {
+				headers = init.headers;
+				body = JSON.parse(init.body);
+				return jsonOk({
+					content: [
+						{ type: "web_search_tool_result", content: [{ type: "web_search_result", url: "https://u.example/" }] },
+					],
+				});
+			},
+			() => umbrella.search({ query: "q" }),
+		);
+		return { headers, body };
+	};
+	// On 0.4.0 DeepSeekSearchProvider.available() also checks isPositiveInteger(maxUses)
+	// (dsh-web-search-deepseek lib/index.js:112), and api-key auth sends both headers.
+	const base = await wireWithParams({ maxUses: 5 });
+	// `max_uses` lives on the Anthropic server-tool entry (`body.tools[0].max_uses`, :129-132).
+	assert.equal(base.body.tools[0].type, "web_search_20250305");
+	assert.equal(base.body.tools[0].max_uses, 5);
+	assert.equal(base.headers["x-api-key"], "dk");
+	assert.equal(base.headers.authorization, "Bearer dk");
+	const custom = await wireWithParams({ maxUses: 9 });
+	assert.equal(custom.body.tools[0].max_uses, 9, "an explicit positive integer maxUses overrides the default");
+	for (const invalid of [0, -1, 1.5, "many", null]) {
+		const fallback = await wireWithParams({ maxUses: invalid });
+		assert.equal(fallback.body.tools[0].max_uses, 5, `invalid maxUses ${JSON.stringify(invalid)} falls back to 5`);
+	}
 });
 
 test("deepseek: HTTP statuses recovered from the message keep degradable marking honest", async () => {

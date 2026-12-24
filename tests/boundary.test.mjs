@@ -825,13 +825,13 @@ test("state machine: random strategy with a single key is stable", async () => {
 // the official family as peer + dev only keeps the profile closure empty and
 // every row resolves the installation copy — always the host's own version.
 // These assertions pin that structure so a "fix by version pin" cannot land.
-const HOST_RUNTIME = "0.3.0-rc.4";
-// `<0.4.0-0` rather than `<0.4.0`: the host preflight compares with
-// `includePrerelease: true`, so a bare `<0.4.0` upper bound ADMITS `0.4.0-rc.1`
+const HOST_RUNTIME = "0.4.0-alpha.1";
+// `<0.5.0-0` rather than `<0.5.0`: the host preflight compares with
+// `includePrerelease: true`, so a bare `<0.5.0` upper bound ADMITS `0.5.0-alpha.1`
 // — an unaudited next-family prerelease would load as compatible. The `-0`
-// sentinel excludes the whole 0.4.0 prerelease line while still admitting every
-// 0.3.x stable and prerelease (ADR-0009 D1).
-const HOST_FAMILY_WINDOW = ">=0.3.0-rc.4 <0.4.0-0";
+// sentinel excludes the whole 0.5.0 prerelease line while still admitting every
+// 0.4.x stable and prerelease (ADR-0009 D11, ADR-0014 D1).
+const HOST_FAMILY_WINDOW = ">=0.4.0-alpha.1 <0.5.0-0";
 
 function tupleOf(version) {
 	const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -858,11 +858,13 @@ test("manifest: official packages stay out of the runtime dependency closure (AD
 		"official @deepseek-ai packages must be peer + dev only; the DSH installation provides them at runtime (ADR-0008)",
 	);
 	// `engines.dsh` decides the compatibility preflight alone (peers are ignored
-	// when it is present), so it must stay the wide 0.2.x window and cover the
-	// live host runtime.
+	// when it is present), so it must pin the single supported 0.4.x family
+	// window and cover the live host runtime.
 	assert.equal(manifest.engines.dsh, HOST_FAMILY_WINDOW);
 	const bounds = /^>=(\S+) <(\S+)$/.exec(manifest.engines.dsh);
 	assert.ok(bounds !== null, `engines.dsh must be a ">=lower <upper" window, got ${manifest.engines.dsh}`);
+	assert.equal(bounds[1], "0.4.0-alpha.1", "lower bound keeps the exact host prerelease suffix (ADR-0014 D1)");
+	assert.equal(bounds[2], "0.5.0-0", "upper bound keeps the -0 sentinel on the next minor (ADR-0014 D1)");
 	const hostTuple = tupleOf(HOST_RUNTIME);
 	assert.ok(
 		compareTuple(hostTuple, tupleOf(bounds[1])) >= 0 && compareTuple(hostTuple, tupleOf(bounds[2])) < 0,
@@ -871,16 +873,18 @@ test("manifest: official packages stay out of the runtime dependency closure (AD
 	for (const [name, range] of Object.entries(manifest.peerDependencies)) {
 		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(range, HOST_FAMILY_WINDOW, `peer ${name}`);
 	}
-	assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], ">=4.2.1 <5");
-	assert.equal(manifest.peerDependencies["@deepseek-ai/schemastery"], ">=3.20.1 <4");
+	assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], ">=4.2.2-alpha.3 <5");
+	assert.equal(manifest.peerDependencies["@deepseek-ai/schemastery"], ">=3.20.2-alpha.3 <4");
 	for (const [name, version] of Object.entries(manifest.devDependencies)) {
 		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(version, HOST_RUNTIME, `devDep ${name}`);
 	}
 	const workspace = readFileSync(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8");
 	// dsh-llm must be overridden to the host version (pnpm would otherwise
 	// resolve an older prerelease while dsh-web's peer spec is exact).
-	assert.match(workspace, /["']@deepseek-ai\/dsh-llm["']:\s*0\.3\.0-rc\.4/u);
+	assert.match(workspace, /["']@deepseek-ai\/dsh-llm["']:\s*0\.4\.0-alpha\.1/u);
+	assert.match(workspace, /["']@deepseek-ai\/cordis["']:\s*4\.2\.2-alpha\.3/u);
+	assert.match(workspace, /["']@deepseek-ai\/schemastery["']:\s*3\.20\.2-alpha\.3/u);
 	// the family must ride the release-age whitelist or fresh installs fall back
 	assert.match(workspace, /minimumReleaseAgeExclude:/u);
-	assert.match(workspace, /["']@deepseek-ai\/dsh-web@0\.3\.0-rc\.4["']/u);
+	assert.match(workspace, /["']@deepseek-ai\/dsh-web@0\.4\.0-alpha\.1["']/u);
 });
