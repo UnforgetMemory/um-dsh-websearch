@@ -17,23 +17,24 @@
 # Installing this bundle automatically re-points the web seam at this plugin,
 # so "enable/disable the plugin" = add/remove it from the profile bundles.
 #
-# Loader semantics (official manual + dsh-app-boot lib/index.js:101-104): an
-# id-targeted patch REPLACES the targeted row's whole `config` — the overrides
-# are a shallow `target[key] = value` write, never a deep merge. This entry
-# must therefore restate EVERY key the `web` row owns. On DSH 0.1.7-alpha.2 the
-# base row owns two keys (dsh-base/cordis.patch.yml:471-475):
-#   searchProvider: deepseek-official
-#   fetchProvider: http
-# Restating only `searchProvider` silently deletes `fetchProvider`, which makes
-# `web_fetch` fall back to "the single usable provider" resolution and fail with
-# WEB_PROVIDER_AMBIGUOUS as soon as a second fetch provider is registered.
-# If dsh-base adds keys again, restate them here too (hardcode-index.md has the
-# warning).
+# Loader semantics: an id-targeted patch REPLACES the targeted row's whole
+# `config` — overrides are a shallow `target[key] = value` write, never a deep
+# merge, so restate EVERY key this override wants to keep. On DSH 0.4.0-alpha.1
+# the base `web` row's config only writes `fetchProvider: http`
+# (dsh-base/cordis.patch.yml:523-526); `searchProvider` is still a volatile
+# `WebRuntime.Config` key (dsh-web/lib/index.js:126-129) and is left unset in
+# base so selection is route-aware (`deepseek-official` on DeepSeek routes,
+# `deepseek-search-api` elsewhere — dsh-web/lib/index.js:231-238). Setting
+# `searchProvider` here is what pins default search to this plugin; keeping
+# `fetchProvider: http` avoids dropping `http` and hitting
+# WEB_PROVIDER_AMBIGUOUS now that `web-deepseek-api` also registers
+# `deepseek-fetch-api`. If WebRuntime.Config adds keys, review them here too
+# (hardcode-index.md has the warning).
 #
-# Layer order (dsh profile-boot:191-197): dsh-base → dsh-web-app → this bundle →
-# the profile's own cordis.patch.yml → $DSH_HOME/cordis.patch.yml → --patch
-# overlays, so a deployment can still pin another provider explicitly; removing
-# this bundle restores the base row's default automatically.
+# Layer order (dsh-app-boot/lib/index.js:3126-3134): bundle patches apply in
+# `dsh.profile.bundles` order before the profile's own `cordis.patch.yml` (and
+# later --patch overlays), so a deployment can still pin another provider;
+# removing this bundle restores the base row's route-aware default selection.
 - id: web
   config:
     searchProvider: um-web-search

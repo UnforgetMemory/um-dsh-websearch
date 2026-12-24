@@ -4,7 +4,7 @@
 
 # 🌊 um-dsh-websearch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.4%20%3C0.4.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-218%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
+[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.1%20%3C0.5.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-220%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
 
 **A multi-provider web search plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** —— Exa, Parallel, and DeepSeek Official behind a single provider 🌊
 
@@ -69,14 +69,15 @@ Snippet caps are twofold: 700 characters on the request side, 800 characters ret
 
 | Dependency | Requirement |
 | --- | --- |
-| DeepSeek Harness | **≥ 0.3.0-rc.4 and < 0.4.0-0** (verified on Desktop 0.3.0-rc.4; the 0.2.x and 0.1.7 families are no longer supported, see [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md), and the earlier windows in [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)) |
+| DeepSeek Harness | **≥ 0.4.0-alpha.1 and < 0.5.0-0** (verified on Desktop 0.4.0-alpha.1; for 0.3.x hosts use plugin 0.9.0 — see [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md), with earlier windows in [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)) |
 | Node.js | ≥ 20 |
 
-> ⚠️ **Why the window is `>=0.3.0-rc.4 <0.4.0-0`, and why a Desktop upgrade needs a reinstall**
-> `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. The current implementation accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2). The old `>=0.2.0-rc.1 <0.3.0` window did not actually reject 0.3.0-rc.4 (the host preflight compares with `includePrerelease: true`), but it would have rejected the 0.3.0 **stable** release.
+> ⚠️ **Why the window is `>=0.4.0-alpha.1 <0.5.0-0`, and when an older Desktop install needs a reinstall**
+> `0.3.x → 0.4.0-alpha.1`: the old `<0.4.0-0` upper bound rejects `0.4.0-alpha.1` outright (`incompatible-version`, so the whole bundle is skipped). The new lower bound keeps the `-alpha.1` suffix verbatim to match the prerelease runtime, while the `<0.5.0-0` upper bound uses the `-0` sentinel to exclude unaudited `0.5.0-*` prereleases (the host preflight compares with `includePrerelease: true`, so a bare `<0.5.0` would admit `0.5.0-alpha.x`) while admitting all of `0.4.x`. The client `inject` associated service key also moves to `remote:credentials` (the `:` key grammar of cordis 4.2.2), and the dependency baseline, overrides, and lockfile align on `0.4.0-alpha.1` ([ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)).
+> `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. The current implementation accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2).
 > `0.1.7 → 0.2.0`: a prerelease is only matched by a comparator of the same `[major,minor,patch]` tuple, so the old window resolved the runtime closure to `0.1.7-rc.2` (ADR-0007).
 > `0.2.0 → 0.2.1`: 0.7.0 still listed the official packages in `dependencies`, so on the 0.2.1 Desktop the profile closure was pinned to `0.2.0-rc.2`; the new 0.2.1 exact-version preflight judges the **package the profile actually resolves**, disables the whole `web` row → `ctx.web` is never provided → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web` (ADR-0008).
-> Fix: the official packages are now **peer + dev only** (the profile's `autoInstallPeers: false` keeps them out of the dependency closure) and resolve from the DSH installation at runtime. **Existing Desktop installs must be removed and reinstalled** (hoisted official copies do not disappear by themselves); a reinstall restores the plugin row to factory config, so re-enter your settings once.
+> Fix: the official packages are now **peer + dev only** (the profile's `autoInstallPeers: false` keeps them out of the dependency closure) and resolve from the DSH installation at runtime. **Desktop installs upgraded from 0.7.0 or earlier, whose profiles hoisted official copies, must be removed and reinstalled** (hoisted official copies do not disappear by themselves); 0.7.1+ peer/dev-only installs can recompose or restart directly. A reinstall restores the plugin row to factory config, so re-enter your settings once.
 
 <a id="quickstart"></a>
 
@@ -113,9 +114,9 @@ The package declares `dsh.bundle`, so `dsh plugin add` appends it to `dsh.profil
     fetchProvider: http
 ```
 
-Installing takes over the default search backend and uninstalling restores the deployment's own default (`deepseek-official`). To pin a different backend, write the `web` row explicitly in the profile's `cordis.patch.yml` (later layers win, and you must **restate both keys**) — template: [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml).
+Installing takes over the default search backend; uninstalling removes the bundle layer and drops its `searchProvider` override, returning to base's route-aware default (`deepseek-official` on DeepSeek model routes, `deepseek-search-api` on other routes). To pin a different backend, write the `web` row explicitly in the profile's `cordis.patch.yml` (later layers win, and you must **restate every key you want to keep, especially `fetchProvider: http`**) — template: [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml).
 
-> ⚠️ An id-targeted patch **replaces** the targeted row's whole `config` (it is not a deep merge), so this entry must restate **every** key the `web` row owns. The base `web` row owns both `searchProvider` and `fetchProvider`; omitting the latter deletes it silently, and `web_fetch` then fails with `WEB_PROVIDER_AMBIGUOUS` as soon as a second fetch provider appears in the profile.
+> ⚠️ An id-targeted patch **replaces** the targeted row's whole `config` (it is not a deep merge), so a custom override must restate every key it wants to keep. On DSH 0.4.0-alpha.1 the base `web` row's `config` only writes `fetchProvider: http` (`searchProvider` is still a volatile `WebRuntime.Config` key, simply left unset in base). Omitting `fetchProvider` deletes it silently, and 0.4's `web-deepseek-api` also registers `deepseek-fetch-api` for fetching — multiple fetch providers without an explicit choice then fail `web_fetch` with `WEB_PROVIDER_AMBIGUOUS`.
 
 > ⚠️ **Takeover window** — `enabled` ships `false`, so between the takeover and flipping the switch search is unavailable: the `web` row already points at this plugin, and a disabled plugin answers searches with `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`. Enable `enabled` in the settings card right after installing.
 
@@ -125,7 +126,7 @@ Installing takes over the default search backend and uninstalling restores the d
 
 The `desktop` profile is managed exclusively by the Electron application. The desktop-bundled dsh command (menu-bar "Manage dsh command", or `resources\runtime\cli\bin\dsh.cmd`) allows only the `plugin` subcommands against the desktop profile — every other command (e.g. `--dump-config`) is refused. Install or update with the same `dsh plugin --profile desktop add …` or through the app's plugin management UI, then restart the app.
 
-<small>Note that pnpm 11's default 24-hour release-age gate blocks the freshly published `0.3.0-rc.4`: the desktop profile's `pnpm-workspace.yaml` needs a `minimumReleaseAgeExclude` whitelist (same list as this repo) to resolve the newest prerelease ([ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md)).</small>
+<small>Note that pnpm 11's default 24-hour release-age gate blocks a freshly published `0.4.0-alpha.1` (and same-batch prereleases such as `cordis@4.2.2-alpha.3`): resolving the newest prerelease family from source needs a `minimumReleaseAgeExclude` whitelist in `pnpm-workspace.yaml` (same list as this repo, [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)).</small>
 
 <a id="config"></a>
 
@@ -228,22 +229,22 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 | Symptom | Cause & fix |
 | --- | --- |
 | Searches answer `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` | The master switch is off. The `web` row already points at this plugin, and `enabled: false` does not fall back to another backend — turn `enabled` on in the settings card |
-| `web_fetch` fails with `WEB_PROVIDER_AMBIGUOUS` | The profile's `web` row lost its `fetchProvider` (the patch-replaces-whole-config semantics). Restate every key of that row |
-| Two provider ids are usable and no `searchProvider` is set | This plugin registers `um-web-search` and the legacy alias `exa`, sharing one availability; the seam follows "several usable and none configured → error" rather than first-come-first-served. A hand-mounted deployment must write `searchProvider` explicitly |
+| `web_fetch` fails with `WEB_PROVIDER_AMBIGUOUS` | The profile's `web` row lost its `fetchProvider` (the patch-replaces-whole-config semantics). Restate every key you want to keep (including `fetchProvider: http`) |
+| With no `searchProvider` set, search either reports `WEB_PROVIDER_AMBIGUOUS` or picks an official provider | On 0.4, without a configured `searchProvider` the seam first prefers the usable route-assigned official provider (`deepseek-official` or `deepseek-search-api`), then a single usable provider, and throws `WEB_PROVIDER_AMBIGUOUS` only when several are usable and no route preference matches. This plugin also registers `um-web-search` and the compatibility alias `exa` over the same availability state, so enabling only this plugin can itself produce two usable ids; this bundle already writes `searchProvider: um-web-search`, and hand-mounted rows must set `searchProvider` explicitly if they do not want route-aware selection |
 | A settings-card save is refused with a bilingual warning | The client-side pre-write validation stopped a doomed candidate (duplicate or blank provider ids, duplicate or invalid key references, an out-of-range concurrency, a default provider that names nothing). Fix it as shown and retry — a refused save never lands partially |
 | A parameter edit is refused or marked invalid | A number, boolean, or JSON parameter could not be restored to its stored type; correct the input and save again. The card keeps the draft instead of writing a string |
 | A custom endpoint is unavailable | Endpoints must use HTTP(S); literal loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected. Expose a private service through a controlled public gateway |
 | The stored `providers` shows the built-in defaults plus a bilingual warning | The stored value is an object rather than an array (an older format or a foreign writer). The card renders the built-in fallback and refuses a save that would leave that shape standing |
 | Sources are configured but search is still unavailable | Check in order: the master switch, each provider's `enabled`, the tier switches, and whether the key exists and is not shadowed read-only by an environment variable |
-| You want the official search backend back | Uninstall this plugin (removing the bundle layer restores `deepseek-official`), or write the `web` row explicitly in the profile patch |
+| You want the official search backend back | Uninstall this plugin (removing the bundle layer returns to the route-aware default `deepseek-official` / `deepseek-search-api`), or write the `web` row explicitly in the profile patch (restating `fetchProvider`) |
 
-<small>Verify the composition (run the earlier `$dsh = …` first when it is not on PATH): `& $dsh --profile web --dump-config | Select-String um-web-search`. Runtime semantics: `searchProvider` is read while the WebRuntime is constructed, so the `enabled` switch toggles availability live only.</small>
+<small>Verify the composition (run the earlier `$dsh = …` first when it is not on PATH): `& $dsh --profile web --dump-config | Select-String um-web-search`. Runtime semantics: `searchProvider` is a volatile field read through `config.searchProvider.get()` on every provider selection (only `DSH_WEB_SEARCH_PROVIDER` is snapshotted at construction); the `enabled` switch live-toggles this plugin's `available()`.</small>
 
 <a id="tests"></a>
 
 ## 🧪 Tests
 
-### 🖥️ Host suite (node:test, 218 cases)
+### 🖥️ Host suite (node:test, 220 cases)
 
 ```powershell
 pnpm test
@@ -251,7 +252,7 @@ pnpm test
 
 | File | Cases | Covers |
 | --- | --- | --- |
-| `tests/plugin.test.mjs` | 109 | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting and waterfall scoping |
+| `tests/plugin.test.mjs` | 111 | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting, waterfall scoping, and real-cordis engine integration |
 | `tests/boundary.test.mjs` | 41 | Boundaries and contracts: chain degradation, clamping, endpoint safety, cache eviction, state-machine details, the manifest window |
 | `tests/render.test.mjs` | 62 | The browser half (`lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
 | `tests/version.test.mjs` | 6 | The dev version chain |
@@ -354,6 +355,16 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | The settings card is grouped and scale-aware | Behaviour and providers are separate groups; provider rows show endpoint summaries; hint text uses `rem` and unitless line-height; validation is a live region; the details modal mounts only while open and focuses its content |
 | When a reinstall is needed | A profile that never hoisted the old official packages (0.7.1 already uses peer/dev-only) can upgrade and restart directly; otherwise use **uninstall → reinstall** |
 
+### 0.3.x → 0.4.0 Desktop adaptation (ADR-0014)
+
+| Change | Effect |
+| --- | --- |
+| Support window moves to the 0.4.0-alpha.1 family | `engines.dsh` and every `dsh-*` peer become `>=0.4.0-alpha.1 <0.5.0-0` (the `<0.5.0-0` sentinel blocks `0.5.0-*` prereleases while admitting all of `0.4.x`), with cordis peer `>=4.2.2-alpha.3 <5` and schemastery peer `>=3.20.2-alpha.3 <4`; stay on plugin 0.9.0 for DSH 0.3.x hosts |
+| Client associated service key uses `:` | The client `inject` entry `remote.credentials` becomes `remote:credentials` (the `dsh.client.inject` module-graph package edges are unchanged); credential reads, writes, and notifications behave as before |
+| Base `web` row and default selection change | Base 0.4 writes only `fetchProvider: http` on `web`; without `searchProvider` the seam picks `deepseek-official` / `deepseek-search-api` by model route and `web-deepseek-api` adds `deepseek-fetch-api` for fetching. This plugin's patch still writes `searchProvider: um-web-search` + `fetchProvider: http`, so install-time takeover is unchanged |
+| Dependency baseline moves as one family | devDependencies, overrides, and `minimumReleaseAgeExclude` move to `0.4.0-alpha.1` (`cordis` `4.2.2-alpha.3`, `schemastery` `3.20.2-alpha.3`), so a local `link:` checkout resolves the same `dsh-web` version as the host; official packages stay peer/dev-only |
+| Upgrade path | Upgrading from 0.9.0 (already a peer/dev-only closure) leaves no hoisted official packages behind: update the code/package and recompose the profile or restart Desktop. The `um-web-search` settings namespace and `providers[]` shape are unchanged, so existing settings are kept |
+
 <a id="adr"></a>
 
 ## 🏛️ Architecture decisions & research
@@ -373,6 +384,7 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | [ADR-0011](./.um.agents/constraints/ADR-0011-deep-review-fixes.md) | Deep-review fixes: client/Host alignment, uncached aborts, single degrade classifier, trailing credential probe, three-state credential badges |
 | [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | Leftover closure: a concurrency soft deadline so a hung source cannot block, and params edits preserving their original type |
 | [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | Per-source ceiling (5 min default, configurable 10-3600 s): raced enforcement, no leaked timer |
+| [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | Single-track DSH 0.4.0-alpha.1 adaptation: `remote:credentials` associated service key, the `>=0.4.0-alpha.1 <0.5.0-0` window, and the 0.4 dependency baseline |
 | [Parallel API research dossier](./.um.agents/constraints/parallel-search-research.md) | The Parallel REST / MCP shape, its differences from Exa, and the open risks |
 | [Hardcoded-semantics index](./.um.agents/constraints/hardcode-index.md) | Every hardcoded value with a short path, to be synced one by one on upgrade |
 

@@ -4,7 +4,7 @@
 
 # 🌊 um-dsh-websearch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.3.0--rc.4%20%3C0.4.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-218%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
+[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.1%20%3C0.5.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-220%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
 
 **为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供的多源网页搜索插件** —— 一个 provider 之下，让 Exa、Parallel 与 DeepSeek 官方一起出海 🌊
 
@@ -69,14 +69,15 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 
 | 依赖 | 要求 |
 | --- | --- |
-| DeepSeek Harness | **≥ 0.3.0-rc.4 且 < 0.4.0-0**（已在 Desktop 0.3.0-rc.4 实测；0.2.x 与 0.1.7 系列不再支持，见 [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md)，旧窗口见 [ADR-0007](./.um.agents/constraints/ADR-0007-dsh-020-rc2-single-track.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)） |
+| DeepSeek Harness | **≥ 0.4.0-alpha.1 且 < 0.5.0-0**（已在 Desktop 0.4.0-alpha.1 实测；0.3.x 系列请使用 0.9.0，本次适配见 [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)，更早窗口见 [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)） |
 | Node.js | ≥ 20 |
 
-> ⚠️ **为什么是 `>=0.3.0-rc.4 <0.4.0-0`，以及桌面升级后为什么要重装**
-> `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。当前实现同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。另注：旧窗口 `>=0.2.0-rc.1 <0.3.0` 实际**不会**拒绝 0.3.0-rc.4（宿主 preflight 用 `includePrerelease: true` 比较），但会拒绝 0.3.0 **稳定版**，故必须如实收窄。
+> ⚠️ **为什么是 `>=0.4.0-alpha.1 <0.5.0-0`，以及旧桌面安装何时需要重装**
+> `0.3.x → 0.4.0-alpha.1`：旧窗口 `<0.4.0-0` 会直接拒绝 `0.4.0-alpha.1`（`incompatible-version`，bundle 被整包跳过）。新下界原样带 `-alpha.1` 后缀以匹配预发布运行版；上界 `<0.5.0-0` 用 `-0` 哨兵挡住未审计的 `0.5.0-*` 预发布（宿主 preflight 用 `includePrerelease: true` 比较，裸 `<0.5.0` 会放行 `0.5.0-alpha.x`），同时接纳整个 `0.4.x`。同时客户端 `inject` 的关联服务键改为 `remote:credentials`（cordis 4.2.2 的 `:` 键语法），依赖基线与锁文件全族对齐 `0.4.0-alpha.1`（[ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)）。
+> `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。当前实现同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。
 > `0.1.7 → 0.2.0`：预发布版只被同 `[major,minor,patch]` 元组的比较器命中，旧窗口会把运行时闭包解析到 0.1.7-rc.2（ADR-0007）。
 > `0.2.0 → 0.2.1`：0.7.0 仍把官方包写在 `dependencies`，在 0.2.1 桌面版下闭包被钉在 0.2.0-rc.2；0.2.1 新增的「精确版本」兼容性 preflight 按 **profile 实际解析到的副本**判定，把 `web` 行整行禁用 → `ctx.web` 缺席 → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web`（ADR-0008）。
-> 修复：官方包改为 **peer + dev-only**（profile 的 `autoInstallPeers: false` 使它们不进入依赖闭包），运行时由 DSH 安装目录提供。**已安装旧版的桌面端必须「卸载 → 重装」**（hoisted 的官方副本不会自动消失）；重装会把插件行恢复为出厂配置，请在设置卡里重新填写一次。
+> 修复：官方包改为 **peer + dev-only**（profile 的 `autoInstallPeers: false` 使它们不进入依赖闭包），运行时由 DSH 安装目录提供。**从 0.7.0 或更早版本升级、且 profile 曾 hoist 官方副本的桌面端必须「卸载 → 重装」**（hoisted 的官方副本不会自动消失）；0.7.1 及之后的 peer/dev-only 安装可直接重新组合或重启。重装会把插件行恢复为出厂配置，请在设置卡里重新填写一次。
 
 <a id="quickstart"></a>
 
@@ -113,9 +114,9 @@ dsh plugin --profile web add <本仓库路径>
     fetchProvider: http
 ```
 
-安装即接管默认搜索、卸载即自动回退到部署原默认后端（`deepseek-official`）。部署如需固定其他后端，在 profile 的 `cordis.patch.yml` 显式写 `web` 行即可（后层覆盖前层，**同样要重述两个键**）——模板见 [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml)。
+安装即接管默认搜索；卸载本 bundle 后 `searchProvider` 覆盖随层移除，回到 base 的路由感知默认（DeepSeek 模型路由优先 `deepseek-official`，其他路由优先 `deepseek-search-api`）。部署如需固定其他后端，在 profile 的 `cordis.patch.yml` 显式写 `web` 行即可（后层覆盖前层，**同样要重述想保留的全部键，尤其 `fetchProvider: http`**）——模板见 [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml)。
 
-> ⚠️ 按 id 定向的 patch **整体替换**目标行的 `config`（不是深合并），所以这一行必须重述 `web` 行拥有的**全部**键。base `web` 行同时拥有 `searchProvider` 与 `fetchProvider`；漏写后者会被静默删除，等 profile 里出现第二个 fetch provider 时 `web_fetch` 就会报 `WEB_PROVIDER_AMBIGUOUS`。
+> ⚠️ 按 id 定向的 patch **整体替换**目标行的 `config`（不是深合并），所以自定义覆盖必须写全想保留的键。DSH 0.4.0-alpha.1 的 base `web` 行 `config` 只预写 `fetchProvider: http`（`searchProvider` 仍是 `WebRuntime.Config` 的 volatile 键、只是 base 未预填）；漏写 `fetchProvider` 会把它静默删掉，而 0.4 的 `web-deepseek-api` 还会注册 `deepseek-fetch-api` 抓取源，多抓取源并存且未指定时 `web_fetch` 就会报 `WEB_PROVIDER_AMBIGUOUS`。
 
 > ⚠️ **接管窗口**：出厂默认 `enabled: false`，接管之后、开启 `enabled` 之前搜索不可用 —— `web` 行已指向本插件，关闭状态下搜索返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`。安装后请立即在设置卡开启 `enabled`。
 
@@ -125,7 +126,7 @@ dsh plugin --profile web add <本仓库路径>
 
 desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（菜单栏「Manage dsh command」安装，或 `resources\runtime\cli\bin\dsh.cmd`）只放行 `plugin` 子命令，其余命令（如 `--dump-config`）对 desktop profile 一律拒绝。桌面端安装/更新即走上述同款 `dsh plugin --profile desktop add …`，或在应用的插件管理 UI 里操作；装完重启桌面应用生效。
 
-<small>注意 pnpm 11 默认的 24 小时 release-age 门会拦住刚发布的 `0.3.0-rc.4`：桌面 profile 的 `pnpm-workspace.yaml` 需要 `minimumReleaseAgeExclude` 白名单（本仓库同款列表）才能解析到最新预发布版（[ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md)）。</small>
+<small>注意 pnpm 11 默认的 24 小时 release-age 门会拦住刚发布的 `0.4.0-alpha.1`（以及同批 `cordis@4.2.2-alpha.3` 等预发布包）：源码安装解析最新预发布族时，`pnpm-workspace.yaml` 需要 `minimumReleaseAgeExclude` 白名单（本仓库同款列表，[ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)）。</small>
 
 <a id="config"></a>
 
@@ -228,22 +229,22 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | 现象 | 原因与解法 |
 | --- | --- |
 | 搜索返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` | 总开关关闭。`web` 行已指向本插件，`enabled` 为 `false` 时不回退其他后端；在设置卡开启 `enabled` |
-| `web_fetch` 报 `WEB_PROVIDER_AMBIGUOUS` | profile 的 `web` 行 `fetchProvider` 被漏写删除（patch 整体替换语义）。重述该行全部键 |
-| 两个 provider id 同时可用且未配置 `searchProvider` | 本插件注册 `um-web-search` 与兼容别名 `exa` 且共享可用性；seam 按「多可用且未配置 → 报错」而非先到先得。手工挂载必须显式写 `searchProvider` |
+| `web_fetch` 报 `WEB_PROVIDER_AMBIGUOUS` | profile 的 `web` 行 `fetchProvider` 被漏写删除（patch 整体替换语义）。写全需保留的键（含 `fetchProvider: http`） |
+| 未配置 `searchProvider` 时搜索报 `WEB_PROVIDER_AMBIGUOUS` 或选到官方源 | 0.4 seam 在未配置 `searchProvider` 时先选当前模型路由偏好的可用官方源（`deepseek-official` 或 `deepseek-search-api`），再选唯一可用源，多可用且无路由偏好源时抛 `WEB_PROVIDER_AMBIGUOUS`。本插件还注册 `um-web-search` 与共享可用性的兼容别名 `exa`，因此只启用本插件时也可能出现两个可用 id；本 bundle 已默认写 `searchProvider: um-web-search`，手工挂载或改回自动选择时需按需显式写该键 |
 | 设置卡保存被拒并弹出双语警示 | 客户端写前校验拦下了非法候选（重复 / 空白的 provider id、重复 / 非法的 key 引用、越界并发、不在列表中的默认源）。按提示修正后重试 —— 被拒保存不会部分落盘 |
 | 参数编辑被拒或保存后提示参数无效 | 数字、布尔值或 JSON 参数无法还原为原有类型；修正输入后再保存，卡片会保留草稿而不会写入字符串 |
 | 自定义端点显示不可用 | 端点必须是 HTTP(S) 地址；字面量回环、私网、link-local、metadata 和非 HTTP(S) 目标会被拒绝。需要内网服务时使用受控公网网关 |
 | 已存 `providers` 显示为内置默认并带双语警示 | 存的值是对象而非数组（旧格式或其他插件写入）。卡片以内置三源回退渲染，并拒绝保留该形状的保存 |
 | 配好了数据源但仍报不可用 | 依次检查：总开关、provider `enabled`、档位开关、密钥是否存在且未被环境变量遮蔽为只读 |
-| 想换回官方搜索后端 | 卸载本插件（bundle 层随包移除即回退 `deepseek-official`），或在 profile patch 显式写 `web` 行 |
+| 想换回官方搜索后端 | 卸载本插件（bundle 层随包移除即回到路由感知默认 `deepseek-official` / `deepseek-search-api`），或在 profile patch 显式写 `web` 行（写全 `fetchProvider`） |
 
-<small>组合验证（未加入 PATH 时先执行前文的 `$dsh = …`）：`& $dsh --profile web --dump-config | Select-String um-web-search`。运行时语义：`searchProvider` 在 WebRuntime 构造期读取，`enabled` 开关热切换只控制可用性。</small>
+<small>组合验证（未加入 PATH 时先执行前文的 `$dsh = …`）：`& $dsh --profile web --dump-config | Select-String um-web-search`。运行时语义：`searchProvider` 是 volatile 字段，每次选择提供方时读取 `config.searchProvider.get()`（仅环境变量 `DSH_WEB_SEARCH_PROVIDER` 在构造期快照）；`enabled` 开关热切换控制本插件的 `available()`。</small>
 
 <a id="tests"></a>
 
 ## 🧪 测试
 
-### 🖥️ 主机测试（node:test，共 218 例）
+### 🖥️ 主机测试（node:test，共 220 例）
 
 ```powershell
 pnpm test
@@ -251,7 +252,7 @@ pnpm test
 
 | 文件 | 用例数 | 覆盖范围 |
 | --- | --- | --- |
-| `tests/plugin.test.mjs` | 109 | 策略状态机、缓存、降级语义、并发扇出、DeepSeek 包装、`UM_WS_` 迁移、`apply` 挂载与瀑布作用域 |
+| `tests/plugin.test.mjs` | 111 | 策略状态机、缓存、降级语义、并发扇出、DeepSeek 包装、`UM_WS_` 迁移、`apply` 挂载、瀑布作用域与真实 cordis 引擎校验集成 |
 | `tests/boundary.test.mjs` | 41 | 边界与契约：链式降级、clamp、端点安全、缓存逐出、state machine 细节、manifest 窗口 |
 | `tests/render.test.mjs` | 62 | 浏览器半边（`lib/client.js`）在 React stub + 官方 primitives stub 上的渲染、path op、写前校验与保存竞态契约 |
 | `tests/version.test.mjs` | 6 | dev 版本链路 |
@@ -352,6 +353,16 @@ pnpm dev:version:reset    # 还原为基版
 | 设置卡重排 | 表单分为「运行行为」与「数据源」两组，数据源行显示档位端点摘要；提示文字改用 `rem` 随系统文字缩放；校验横幅改为实时区域；详细配置弹窗仅在打开时挂载并自动聚焦内容 |
 | 无需重装即可生效的条件 | 若 profile 里没有 hoist 过官方包（0.7.1 起即如此），直接升级并重启即可；否则仍走「卸载 → 重装」 |
 
+### 0.3.x → 0.4.0 桌面版适配（ADR-0014）
+
+| 变更 | 影响 |
+| --- | --- |
+| 支持窗口迁至 0.4.0-alpha.1 族 | `engines.dsh` 与全部 `dsh-*` peer 改为 `>=0.4.0-alpha.1 <0.5.0-0`（`<0.5.0-0` 哨兵挡住 `0.5.0-*` 预发布、放行整个 `0.4.x`），cordis peer `>=4.2.2-alpha.3 <5`、schemastery peer `>=3.20.2-alpha.3 <4`；0.3.x 宿主请继续使用插件 0.9.0 |
+| 客户端关联服务键改用 `:` | 客户端 `inject` 的 `remote.credentials` 改为 `remote:credentials`（`dsh-client-ui-settings` 等模块图包名边不变）；密钥读写与监听行为对用户不变 |
+| base `web` 行与默认选择变化 | 0.4 base `web` 行只写 `fetchProvider: http`，未配置 `searchProvider` 时按模型路由选 `deepseek-official` / `deepseek-search-api`，并新增 `deepseek-fetch-api` 抓取源；本插件补丁仍写 `searchProvider: um-web-search` + `fetchProvider: http`，安装即接管行为不变 |
+| 依赖基线全族对齐 | devDependencies / overrides / `minimumReleaseAgeExclude` 全族迁至 `0.4.0-alpha.1`（`cordis` `4.2.2-alpha.3`、`schemastery` `3.20.2-alpha.3`），本地 `link:` 解析到的 `dsh-web` 与宿主同一版本；官方包仍为 peer/dev-only |
+| 升级方式 | 从 0.9.0（已是 peer/dev-only 闭包）升级无 hoist 残留，更新代码/包后重新组合 profile 或重启桌面端即可；设置命名空间 `um-web-search` 与 `providers[]` 结构不变，原配置保留 |
+
 <a id="adr"></a>
 
 ## 🏛️ 架构决策与调研
@@ -371,6 +382,7 @@ pnpm dev:version:reset    # 还原为基版
 | [ADR-0011](./.um.agents/constraints/ADR-0011-deep-review-fixes.md) | 全深度审查修复：client/Host 语义对齐、abort 不缓存、降级单一裁决、prime 尾沿重跑、凭据三态 |
 | [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | 遗留收口：并发软期限（挂死源不再阻塞）、params 按原类型还原 |
 | [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | 单源最久等待（默认 5 分钟，可配置 10–3600s）：竞速式截断、不残留计时器 |
+| [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | DSH 0.4.0-alpha.1 单轨适配：`remote:credentials` 关联服务键、`>=0.4.0-alpha.1 <0.5.0-0` 窗口与 0.4 依赖族基线 |
 | [Parallel 接口调研档案](./.um.agents/constraints/parallel-search-research.md) | Parallel REST / MCP 的形态对照、与 Exa 的差异与风险点 |
 | [硬编码语义索引](./.um.agents/constraints/hardcode-index.md) | 全部硬编码值的短路径登记表，升级时按短路径逐处同步 |
 

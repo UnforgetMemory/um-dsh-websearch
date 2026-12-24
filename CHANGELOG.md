@@ -9,10 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Refresh the bilingual README with the current DSH 0.3.0-rc.4 setup,
+- **DSH 0.4.0-alpha.1 support window (ADR-0014).** `engines.dsh` and every
+  `dsh-*` peer now span `>=0.4.0-alpha.1 <0.5.0-0` (`-0` sentinel on the next
+  minor), `cordis` peer is `>=4.2.2-alpha.3 <5`, and `schemastery` peer is
+  `>=3.20.2-alpha.3 <4`. Development pins, workspace overrides, and the pnpm
+  release-age whitelist move to `0.4.0-alpha.1` / `cordis` `4.2.2-alpha.3` /
+  `schemastery` `3.20.2-alpha.3` as one exact family. Package version advances
+  to `0.10.0` (staying on DSH 0.3.x requires 0.9.0).
+- Refresh the bilingual README with the current DSH 0.4.0-alpha.1 setup,
   development verification, bounded concurrency, endpoint safety, and the
   `numResults` contract; align the user patch template with the current
-  support window.
+  support window and the base `web` row's `fetchProvider`-only config.
+
+### Fixed
+
+- **Client `inject` uses the `:` associated service key** (`remote:credentials`
+  instead of `remote.credentials`, per the DSH 0.4.0-alpha.1
+  `cordis-associate-colon` guide). Property access `ctx.remote.credentials` and
+  `ctx.remote.$on("credentials/reference-updated", ...)` are unchanged, and the
+  card no longer relies on the deprecated `.`-to-`:` compatibility layer.
+
+### Tests
+
+- 220 node:test cases and 16 Playwright cases, adding a real-cordis engine
+  `internal/config` scope/invariant test and a DeepSeek `max_uses` / `maxUses`
+  wire-contract test, and re-verifying `remote:credentials` injection.
 
 ## [0.9.0] - 2026-12-22
 

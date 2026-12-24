@@ -1,4 +1,4 @@
-# 本文件是用户侧可选覆盖模板（DSH 0.3.0-rc.4；当前适用于插件 0.9.0；官方包自 0.7.x
+# 本文件是用户侧可选覆盖模板（DSH 0.4.0-alpha.1；当前适用于插件 0.10.0；官方包自 0.7.x
 # 起改为 peer/dev-only，profile 内不再有官方副本，见 ADR-0008）。
 #
 # 插件作为 dsh.bundle 安装时，注册行（insert um-web-search → um-dsh-websearch）
@@ -9,7 +9,7 @@
 # （例如 C:\Users\um\.dsh\profiles\web\cordis.patch.yml，顶层列表追加）。
 #
 # 关键语义（官方 loader）：按 id 定向的 patch **整体替换**目标行的 `config`
-# （dsh-app-boot lib/index.js:101-104 的浅写），不是深合并 —— 必须重述该行
+# （dsh-app-boot/lib/index.js:584-587 的浅写），不是深合并 —— 必须重述该行
 # 需要的全部键。
 #
 # 注意：0.1.7 起设置项的命名空间 = Loader 行 id（本插件为 um-web-search），
@@ -31,8 +31,11 @@
 #     # 手写数组时注意：设置服务只能改 volatile 字段，数组必须整体书写。
 
 # （可选，切换默认搜索后端时才加）2) 把 ctx.web 的选择指到别的 provider：
-#    本 bundle 已自动接管 `web` 行；此处演示如何改回官方后端。
-#    注意必须重述 `web` 行当前拥有的**全部**键，否则被删掉的键会静默失效：
+#    本 bundle 已自动接管 `web` 行；此处演示如何改回官方后端（`deepseek-search-api`
+#    为另一官方搜索源，不传 `searchProvider` 时按模型路由自动选择二者之一）。
+#    注意按 id patch 整体替换 `config`：0.4.0-alpha.1 base `web` 行只写 `fetchProvider: http`
+#    （dsh-base/cordis.patch.yml:523-526），`fetchProvider` 必须重述，否则被静默删除；
+#    省略 `searchProvider` 即交回路由感知的默认选择。
 # - id: web
 #   name: "@deepseek-ai/dsh-web"
 #   config:
