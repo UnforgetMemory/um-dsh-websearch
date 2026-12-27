@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
 ### Changed
 
 - **DSH 0.4.0-alpha.2 support window and TypeScript-first sources (ADR-0015).**
@@ -15,16 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `schemastery` peer is `>=3.20.2-alpha.4 <4`. Development pins, workspace
   overrides, and the pnpm release-age whitelist move to `0.4.0-alpha.2` /
   `cordis` `4.2.2-alpha.4` / `schemastery` `3.20.2-alpha.4` as one exact family.
-  The unreleased package line remains `0.10.0`; DSH 0.3.x hosts stay on 0.9.0,
+  The package line is `0.11.0`; DSH 0.3.x hosts stay on 0.9.0,
   and DSH 0.4.0-alpha.1 is outside this single-track window.
-- **TypeScript 7.1.2 is now the source toolchain.** Host `src/index.ts` and
-  browser `src/client.ts` are the maintenance sources; `pnpm typecheck` runs
-  `tsc -p tsconfig.json --noEmit`, and `pnpm build` runs `scripts/build.mjs` to
-  produce the published `lib/index.js` / `lib/client.js` files.
+- **TypeScript 7.1.2 is now the source toolchain.** Host `src/index.ts` plus
+  `src/host/**` and browser `src/client.ts` are the maintenance sources;
+  `pnpm typecheck` runs strict `tsc -p tsconfig.json --noEmit`, and `pnpm build`
+  runs `scripts/build.mjs` to publish the complete `lib/` tree
+  (`lib/index.js`, `lib/client.js`, `lib/host/**`).
   The package entry points, single-file client wrapper, settings namespace, and
   provider configuration shape remain unchanged.
 - The plugin requires Node.js `>=22.19.0` for the pinned `undici` transport.
 - **Security and reliability hardening.** Direct Exa, Parallel, MCP, and DeepSeek Messages requests now use a pinned transport after DNS preflight; paid endpoints require HTTPS, private DNS results are rejected, and DSH proxy routes reuse the official proxy dispatcher. Search attempts now use a 24-second default source budget and a 55-second total budget with explicit partial-result and cancellation semantics.
+- **Strict TypeScript and module boundaries.** Host code now uses strict TypeScript with `src/host/**` modules for contracts, endpoints, transport, protocols, results, and backends. The Client owns its public form model instead of reaching into private official model members, and the build publishes the complete `lib/` tree.
 - Refresh the bilingual README with the DSH 0.4.0-alpha.2 compatibility baseline and current Desktop 0.4.0-rc.1 setup,
   TypeScript-first development workflow, endpoint safety, and the `numResults`
   contract; align the user patch template with the current support window and
@@ -32,6 +36,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Host transport and cancellation hardening.** Endpoint policy rejects IPv6
+  multicast/site-local/translation prefixes plus userinfo, query, and fragment
+  base URLs. DNS preflight now races attempt cancellation, cancelled attempts
+  cannot fetch after a late lookup, and pinned Agents rotate when DNS returns a
+  new address. Upstream response bodies are read with a 2 MiB streaming cap.
+- **DeepSeek adapter error and snippet handling.** `web_search_tool_result_error`
+  objects surface as provider errors instead of empty successes; quota/rate-limit
+  errors degrade while invalid input and malformed payloads stay terminal, and
+  result/citation snippets share the 800-character cap.
+- **Credential probe and dev-version chain.** `prime()` resolves after draining
+  its trailing pass, resolved API keys are validated through `normalizeApiKey`,
+  and `dev:version` tracks `src/host/constants.ts` / `lib/host/constants.js`
+  with a new `--check` preflight.
+- **Client save correctness and drafts.** All section edits now share one
+  revision-fenced mutation, including `enabled`, `cache`, and `providers`;
+  credential drafts are validated before any settings or credential write;
+  malformed structured drafts are refused instead of coerced; edits and
+  discard are ignored during an in-flight save so new drafts cannot be lost.
+- **Dependency cleanup.** Removed the unused direct
+  `@deepseek-ai/dsh-web-search-deepseek` peer/dev dependency and orphaned
+  override/release-age entries; the lockfile stays aligned with the manifest.
 - **Client `inject` keeps the `:` associated service key** (`remote:credentials`
   instead of `remote.credentials`, per the DSH 0.4.0-alpha.1
   `cordis-associate-colon` guide carried forward into alpha.2). Property access
@@ -437,9 +462,9 @@ more defects in code whose tests were already green.
   `this` to the fiber being resolved (the loader's own listeners discriminate
   the same way), so the listener matches `this.runtime` against the exported
   `Config` identity and the plugin name, and every foreign row rides through
-  untouched. Regression tests pin the llm-pi-ai pass-through, the wrapper
-  match, and the own-row enforcement; an end-to-end script drives the real
-  cordis dispatch (`.workbuddy/tmp/verify-scoped-waterfall.mjs`)
+   untouched. Regression tests pin the llm-pi-ai pass-through, the listener
+   match, and the own-row enforcement; `tests/plugin.test.mjs` also drives the
+   real cordis dispatch for the scoped waterfall integration.
 - **A section that passes the schema but breaks a cross-field invariant now
   fails its own load.** The loader's init resolution runs the schema only, and
   the pre-persist waterfall does not exist yet while the entry itself is being

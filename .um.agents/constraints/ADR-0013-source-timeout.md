@@ -1,10 +1,11 @@
 <!--
 createdAt: 2026-12-21 15:20:00 +08:00 (本地时钟)
-updatedAt: 2026-12-21 15:20:00 +08:00 (本地时钟)
+updatedAt: 2026-12-27 15:56:15 +08:00 (本地时钟)
 -->
 # ADR-0013: 单源最久等待时长（0.8.4）
 
 - 状态: Accepted
+- Superseded by: [ADR-0016](./ADR-0016-secure-transport-search-budget.md)（当前默认单源预算 24 秒、整次搜索预算 55 秒；本 ADR 的 300 秒决策保留为历史记录）
 - 前置: [ADR-0012](./ADR-0012-concurrency-deadline.md)（并发软期限）
 - 决策来源: 用户「增加单源最久等待时长，默认 5 分钟」
 - 证据: 本机实测，脚本在 `.um.agents/tmp/`

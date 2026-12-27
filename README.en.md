@@ -45,8 +45,8 @@ English　·　[🇨🇳 简体中文](./README.md)
 - **💾 Optimistic cache** — an in-memory result cache with a 1–86400s TTL and a 64-entry cap, invalidated when configuration or credentials change
 - **🤖 DeepSeek Official integration** — the umbrella uses an Anthropic-compatible Messages adapter over its pinned transport and never registers under the official id, so `WEB_DUPLICATE_PROVIDER` cannot fire
 - **🔒 Credential safety (`UM_WS_` namespace)** — the configuration stores reference names only; key literals stay in the credential store or the environment. References default to the `UM_WS_` prefix, isolated from the official packages, and legacy values are copied once and **never deleted**
-- **🎨 Official-primitives settings card** — the card is rebuilt on DSH's own `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField`: the Plugins page row renders the master switch, default provider, concurrency, per-source max wait, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
-- **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by the `Config` identity on either `this` or the first-argument fiber, plus the plugin name) plus a client-side mirror before save: a rejected write never reaches disk, and a doomed candidate is stopped before it leaves the browser with a bilingual warning — never a partial save
+- **🎨 Official-primitives settings card** — the card uses DSH's `SettingsForm` / `SettingsValueField` / `SettingsSecretField` while a plugin-owned form model manages drafts, validation, and saves: the Plugins page row renders the master switch, default provider, concurrency, per-source max wait, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
+- **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by the `Config` identity on either `this` or the first-argument fiber, plus the plugin name) plus a client-side mirror before save: invalid candidates send no settings or credential write and are stopped before they leave the browser with a bilingual warning; a remote rejection keeps the draft and marks the save failed
 
 <a id="sources"></a>
 
@@ -74,8 +74,8 @@ Snippet caps are twofold: 700 characters on the request side, 800 characters ret
 | TypeScript (source development/build only) | 7.1.2 (devDependency; `pnpm typecheck` for type checking, `pnpm build` for the build) |
 
 > ⚠️ **Why the window is `>=0.4.0-alpha.2 <0.5.0-0`, and when an older Desktop install needs a reinstall**
-> `0.4.0-alpha.1 → 0.4.0-alpha.2`: the lower bound keeps the `-alpha.2` suffix verbatim to match the current prerelease runtime, while the `<0.5.0-0` upper bound uses the `-0` sentinel to exclude unaudited `0.5.0-*` prereleases (the host preflight compares with `includePrerelease: true`, so a bare `<0.5.0` would admit `0.5.0-alpha.x`) while admitting all of `0.4.x`. The Cordis peer is `>=4.2.2-alpha.4 <5`, the Schemastery peer is `>=3.20.2-alpha.4 <4`, and the devDependencies, `pnpm-workspace.yaml` overrides, and `minimumReleaseAgeExclude` whitelist move as one family to `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4` ([ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)). This is a single-track window: `0.4.0-alpha.1` and earlier `0.4.x` prereleases are outside it; `0.3.x` hosts stay on 0.9.0.
-> 🧱 **TypeScript-first**: the Host and the browser half are maintained as `src/index.ts` and `src/client.ts`; `pnpm build` (TypeScript 7.1.2 via `scripts/build.mjs`) generates `lib/index.js` and `lib/client.js`. Package entry points, the single-file settings-card wrapper, the `um-web-search` namespace, and the `providers[]` shape are unchanged. `pnpm typecheck` runs `tsc -p tsconfig.json --noEmit`; the client build keeps the single-file `window.__ModuleLoader__.load` form.
+> `0.4.0-alpha.1 → 0.4.0-alpha.2`: the lower bound keeps the `-alpha.2` suffix verbatim to match the development baseline (the live runtime has been verified at `0.4.0-rc.1`), while the `<0.5.0-0` upper bound uses the `-0` sentinel to exclude unaudited `0.5.0-*` prereleases (the host preflight compares with `includePrerelease: true`, so a bare `<0.5.0` would admit `0.5.0-alpha.x`) while admitting all of `0.4.x`. The Cordis peer is `>=4.2.2-alpha.4 <5`, the Schemastery peer is `>=3.20.2-alpha.4 <4`, and the devDependencies, `pnpm-workspace.yaml` overrides, and `minimumReleaseAgeExclude` whitelist align on the development baseline `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4` ([ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)). This is a single-track window: `0.4.0-alpha.1` and earlier `0.4.x` prereleases are outside it; `0.3.x` hosts stay on 0.9.0.
+> 🧱 **TypeScript-first**: Host composition/strategy starts at `src/index.ts` with endpoints, transport, errors, results, protocols, and backends under `src/host/**`; the browser half is maintained as `src/client.ts`. `pnpm build` (TypeScript 7.1.2 via `scripts/build.mjs`) publishes the complete `lib/` tree (`lib/index.js`, `lib/client.js`, `lib/host/**`). Package entry points, the single-file settings-card wrapper, the `um-web-search` namespace, and the `providers[]` shape are unchanged. `pnpm typecheck` runs strict `tsc -p tsconfig.json --noEmit`; the client build keeps the single-file `window.__ModuleLoader__.load` form.
 > `0.3.x → 0.4.0-alpha.1` (historical, ADR-0014): the old `<0.4.0-0` upper bound rejects `0.4.0-alpha.1` outright (`incompatible-version`, so the whole bundle is skipped). That lower bound kept the `-alpha.1` suffix verbatim; the client `inject` associated service key moved to `remote:credentials` (the `:` key grammar of cordis 4.2.2), and the dependency baseline and lockfile aligned on `0.4.0-alpha.1` ([ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)).
 > `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. The current implementation accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2).
 > `0.1.7 → 0.2.0`: a prerelease is only matched by a comparator of the same `[major,minor,patch]` tuple, so the old window resolved the runtime closure to `0.1.7-rc.2` (ADR-0007).
@@ -165,7 +165,7 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `numResults` | Default result count 1–20 (Exa / DeepSeek default 5, Parallel default 10); the REST builders clamp Exa / Parallel to 1–10 |
 | `params` | Exa `searchType` (`auto` / `neural` / `keyword`); Parallel `mode` (`turbo` / `fast` / `basic` / `advanced`); DeepSeek `model` (default `deepseek-v4-flash`) and `maxUses` (default 5) |
 
-> 🔒 Custom paid endpoints must use HTTPS. Anonymous MCP may use an explicitly allowed public HTTP(S) endpoint. Literal loopback, private, link-local, metadata, DNS-resolved private addresses, and non-HTTP(S) destinations are rejected at runtime; direct connections pin the preflight address and never follow redirects. Proxied routes follow DSH's outbound proxy policy, so the proxy must be trusted.
+> 🔒 Custom paid endpoints must use HTTPS. Anonymous MCP may use an explicitly allowed public HTTP(S) endpoint. Literal loopback, private, link-local, metadata, IPv6 special/translation prefixes, userinfo/query/fragment, DNS-resolved private addresses, and non-HTTP(S) destinations are rejected at runtime; direct connections pin the preflight address and never follow redirects, and a response body over 2 MiB is cancelled while reading. Proxied routes follow DSH's outbound proxy policy, so the proxy must be trusted.
 
 > Deployment boundary: a proxy may resolve targets on behalf of the request. Keep the target allowlist in the DSH egress proxy or network firewall.
 
@@ -211,7 +211,7 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 
 <small>A caller cancellation and a per-source timeout both surface as `WEB_ABORTED` but mean different things: the first stops the whole search, the second only says this one attempt is hopeless and the chain moves on to the next tier or provider. Neither is cached, and a concurrent search that lost a source to the ceiling skips the cache entirely — a partial answer must not be pinned for a whole TTL.</small>
 
-<small>The DeepSeek Official tier exposes no HTTP status, so it uses a three-way classification over the official class's message shape: a message containing `(HTTP NNN)` is judged by the table above; known non-degradable shapes (no `web_search_tool_result`, unprocessable body, `search request failed`, `credential resolution failed`) never degrade.</small>
+<small>DeepSeek uses the plugin-owned Anthropic Messages adapter: HTTP 401/402/403/429/5xx follow the table above; quota/rate-limit/unavailable `web_search_tool_result_error` blocks can degrade, while invalid input, malformed responses, and network failures stay terminal. Tool errors are no longer reported as empty successes.</small>
 
 <a id="credentials"></a>
 
@@ -234,9 +234,10 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 | Searches answer `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` | The master switch is off. The `web` row already points at this plugin, and `enabled: false` does not fall back to another backend — turn `enabled` on in the settings card |
 | `web_fetch` fails with `WEB_PROVIDER_AMBIGUOUS` | The profile's `web` row lost its `fetchProvider` (the patch-replaces-whole-config semantics). Restate every key you want to keep (including `fetchProvider: http`) |
 | With no `searchProvider` set, search either reports `WEB_PROVIDER_AMBIGUOUS` or picks an official provider | On 0.4, without a configured `searchProvider` the seam first prefers the usable route-assigned official provider (`deepseek-official` or `deepseek-search-api`), then a single usable provider, and throws `WEB_PROVIDER_AMBIGUOUS` only when several are usable and no route preference matches. This plugin also registers `um-web-search` and the compatibility alias `exa` over the same availability state, so enabling only this plugin can itself produce two usable ids; this bundle already writes `searchProvider: um-web-search`, and hand-mounted rows must set `searchProvider` explicitly if they do not want route-aware selection |
-| A settings-card save is refused with a bilingual warning | The client-side pre-write validation stopped a doomed candidate (duplicate or blank provider ids, duplicate or invalid key references, an out-of-range concurrency, a default provider that names nothing). Fix it as shown and retry — a refused save never lands partially |
+| A settings-card save is refused with a bilingual warning | The client-side pre-write validation stopped a doomed candidate (duplicate or blank provider ids, duplicate/invalid/inactive key references, unusable key values, an out-of-range concurrency, a default provider that names nothing, or a malformed structured draft). Fix it as shown and retry — these candidates send no settings or credential write; a remote rejection leaves the draft visible and marks the save failed |
 | A parameter edit is refused or marked invalid | A number, boolean, or JSON parameter could not be restored to its stored type; correct the input and save again. The card keeps the draft instead of writing a string |
-| A custom endpoint is unavailable | Endpoints must use HTTP(S); literal loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected. Expose a private service through a controlled public gateway |
+| A custom endpoint is unavailable | Endpoints must use HTTP(S); literal loopback, private, link-local, metadata, IPv6 special/translation prefixes, userinfo/query/fragment, and non-HTTP(S) destinations are rejected. Expose a private service through a controlled public gateway |
+| An upstream response is too large | A single HTTP/MCP/DeepSeek response over 2 MiB is cancelled while reading and reported as `WEB_PROVIDER_ERROR`; reduce the provider response and retry |
 | The stored `providers` shows the built-in defaults plus a bilingual warning | The stored value is an object rather than an array (an older format or a foreign writer). The card renders the built-in fallback and refuses a save that would leave that shape standing |
 | Sources are configured but search is still unavailable | Check in order: the master switch, each provider's `enabled`, the tier switches, and whether the key exists and is not shadowed read-only by an environment variable |
 | You want the official search backend back | Uninstall this plugin (removing the bundle layer returns to the route-aware default `deepseek-official` / `deepseek-search-api`), or write the `web` row explicitly in the profile patch (restating `fetchProvider`) |
@@ -255,7 +256,7 @@ pnpm test
 
 | File | Covers |
 | --- | --- |
-| `tests/plugin.test.mjs` | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting, waterfall scoping, and real-cordis engine integration |
+| `tests/plugin.test.mjs` | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek adapter, `UM_WS_` migration, `apply` mounting, waterfall scoping, and real-cordis engine integration |
 | `tests/boundary.test.mjs` | Boundaries and contracts: chain degradation, clamping, endpoint safety, cache eviction, state-machine details, the manifest window, dependency-family versions, and the TypeScript-first toolchain contract |
 | `tests/render.test.mjs` | The browser half (the `src/client.ts` build output `lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
 | `tests/version.test.mjs` | The dev version chain |
@@ -272,7 +273,7 @@ pnpm test:visual:update    # refresh the snapshot baselines
 - it covers this plugin's own composition and behaviour (mount gating, staged drafts and the save's path ops, provider ordering, key writes and badges, validation blocking); the framework components' own pixels are out of scope
 - after changing the fixture, regenerate the page with `node tests/render-visual.mjs` before refreshing the baselines
 
-> Tests exercise the `lib/` build outputs (maintained in `src/`). `pnpm test` first runs `pnpm run build` and `pnpm run typecheck`, then node:test; `pnpm test:visual` does not build automatically, so run `pnpm build` first. Test totals are intentionally not pinned here; use the current runner output.
+> Tests exercise the `lib/` build outputs (maintained in `src/`). `pnpm test` first runs `pnpm run build` and `pnpm run typecheck`, then node:test; `pnpm test:visual` first runs `build:check` to ensure the client artifact matches its source. Test totals are intentionally not pinned here; use the current runner output.
 
 <a id="development"></a>
 
@@ -292,10 +293,9 @@ pnpm pack --dry-run --json
 pnpm audit --audit-level=high
 ```
 
-`src/index.ts` (Host) and `src/client.ts` (browser card) are the TypeScript-first maintenance sources, using **TypeScript 7.1.2**:
-`pnpm typecheck` runs `tsc -p tsconfig.json --noEmit`; `pnpm build` runs `node scripts/build.mjs` and generates `lib/index.js`,
-`lib/client.js`. The tests and visual fixture read the `lib/` build outputs, so rebuild after editing `src/`
-before testing or linking the checkout into a DSH profile.
+`src/index.ts` (Host composition/strategy) and `src/client.ts` (browser card) are the maintenance sources; Host endpoints, transport, errors, results, protocols, and backends live under `src/host/`. Type checking uses **TypeScript 7.1.2** in strict mode:
+`pnpm typecheck` runs `tsc -p tsconfig.json --noEmit`; `pnpm build` runs `node scripts/build.mjs` and publishes `lib/index.js`, `lib/client.js`, and the full `lib/host/**` tree. The tests and visual fixture read the `lib/` build outputs, so rebuild after editing `src/`
+before testing or linking the checkout into a DSH profile. See [ADR-0017](./.um.agents/constraints/ADR-0017-strict-types-host-modules.md) for strict typing and module boundaries.
 
 Link a local checkout into the DSH `web` profile for a live composition check:
 
@@ -326,8 +326,8 @@ pnpm dev:version          # produces <base>.<yyyyMMddHHmmss> (base + a 14-digit 
 pnpm dev:version:reset    # return to the base version
 ```
 
-- the version code is second-level unique and strictly monotonic; the script syncs `package.json` with `VERSION` in `lib/index.js` and hard-fails on drift
-- `scripts/dev-version.mjs` now preflights and updates the `VERSION` in both `src/index.ts` and generated `lib/index.js`; a mismatch fails before any file is written
+- the version code is second-level unique and strictly monotonic; the script syncs `package.json` with `VERSION` in `src/host/constants.ts` and `lib/host/constants.js`, and hard-fails on drift
+- `scripts/dev-version.mjs` preflights and updates the `VERSION` in `package.json`, `src/host/constants.ts`, and generated `lib/host/constants.js`; `node scripts/dev-version.mjs --check` preflights without writing, and a missing or mismatched constant fails before any file is written
 - history stays in the local `.um.agents/memory/` (untracked)
 - **dev versions are never committed, tagged, or added to the CHANGELOG** — commits and releases target the base version only
 
@@ -408,9 +408,11 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | [ADR-0010](./.um.agents/constraints/ADR-0010-dependency-upgrade-leftovers.md) | Dependency upgrade and review leftovers: Playwright 1.66, the inert `order` removed from a keyed slot, a 29x cheaper cache copy, and 64-reference describe batching |
 | [ADR-0011](./.um.agents/constraints/ADR-0011-deep-review-fixes.md) | Deep-review fixes: client/Host alignment, uncached aborts, single degrade classifier, trailing credential probe, three-state credential badges |
 | [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | Leftover closure: a concurrency soft deadline so a hung source cannot block, and params edits preserving their original type |
-| [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | Per-source ceiling (5 min default, configurable 10-3600 s): raced enforcement, no leaked timer |
+| [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | Historical per-source timeout decision (5 min original default); current defaults and total budget are in the consolidated ADR-0016 |
 | [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | Single-track DSH 0.4.0-alpha.1 adaptation: `remote:credentials` associated service key, the `>=0.4.0-alpha.1 <0.5.0-0` window, and the 0.4 dependency baseline |
 | [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) | DSH 0.4.0-alpha.2 / Cordis 4.2.2-alpha.4 / Schemastery 3.20.2-alpha.4 alignment and the TypeScript-first migration: `src/index.ts` and `src/client.ts` are the sources, TypeScript 7.1.2 builds `lib/*.js` |
+| [ADR-0016](./.um.agents/constraints/ADR-0016-secure-transport-search-budget.md) | Search transport security and budgets: pinned undici dispatcher, DNS/HTTPS blocking, per-source and total ceilings, and cancellation semantics |
+| [ADR-0017](./.um.agents/constraints/ADR-0017-strict-types-host-modules.md) | Strict TypeScript, Host module boundaries, the complete `lib/` output tree, and the Client-owned public form model |
 | [Parallel API research dossier](./.um.agents/constraints/parallel-search-research.md) | The Parallel REST / MCP shape, its differences from Exa, and the open risks |
 | [Hardcoded-semantics index](./.um.agents/constraints/hardcode-index.md) | Every hardcoded value with a short path, to be synced one by one on upgrade |
 

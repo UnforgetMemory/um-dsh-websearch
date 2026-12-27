@@ -1,15 +1,17 @@
 <!--
 createdAt: 2026-12-26 17:01:52 +08:00 (本地时钟)
-updatedAt: 2026-12-27 12:52:24 +08:00 (本地时钟)
+updatedAt: 2026-12-27 16:44:29 +08:00 (本地时钟)
 -->
 # ADR-0015: DSH 0.4.0-alpha.2 单轨适配与 TypeScript-first 源码
 
 - 状态: Accepted（2026-12-26，本次 DSH alpha.2 升级）
 - Supersedes: [ADR-0014](./ADR-0014-dsh-040-alpha1-adaptation.md) D1/D2/D5 中的 alpha.1 版本窗口、依赖族钉值与版本基线说明（D3/D4 及其余决策继续有效）
-- Superseded by: —
+- Superseded by: [ADR-0016](./ADR-0016-secure-transport-search-budget.md)（Node 与传输安全边界）· [ADR-0017](./ADR-0017-strict-types-host-modules.md)（源码模块边界与完整构建树）
 - 前置: [ADR-0014](./ADR-0014-dsh-040-alpha1-adaptation.md)（DSH 0.4.0-alpha.1 适配）· [ADR-0008](./ADR-0008-dsh-021-rc2-peer-only-closure.md)（官方包 peer/dev-only 闭包）· [ADR-0009](./ADR-0009-dsh-030-performance-visual.md)（`-0` 预发布上界哨兵）
 
 ## Context
+
+> 历史说明：以下 Context 与 Evidence 是 2026-12-26/27 决策时的快照；2026-12-27 后续 live 探针验证运行宿主为 `0.4.0-rc.1`、Cordis `4.3.0`、Schemastery `3.21.0`。开发依赖基线仍保持 alpha.2，兼容窗口继续覆盖整个 0.4.x。
 
 `Fact`：当前运行宿主为 **DSH `0.4.0-alpha.2`**。在线 `cordis_inspect` 的 `Runtime.getVersion` 返回 `0.4.0-alpha.2`；同一安装 ASAR 的 `@deepseek-ai/dsh/package.json:4` 也为 `0.4.0-alpha.2`。
 
@@ -40,7 +42,7 @@ updatedAt: 2026-12-27 12:52:24 +08:00 (本地时钟)
 
 ### D2：依赖族与 pnpm 白名单整体推进
 
-所有 `@deepseek-ai/dsh-*` devDependency、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 以 `0.4.0-alpha.2` 为精确族基线；Cordis 使用 `~4.2.2-alpha.4` / override `4.2.2-alpha.4`，Schemastery 使用 `~3.20.2-alpha.4` / override `3.20.2-alpha.4`。继续遵守 ADR-0008：官方包不进入 `dependencies`，只保留 peer/dev-only，profile 运行时解析 DSH 安装目录的副本。`package.json` 的 `engines.node` 保持 `>=20`（当前 Desktop alpha.2 运行时实测 Node 24.22.3）。
+所有 `@deepseek-ai/dsh-*` devDependency、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 以 `0.4.0-alpha.2` 为精确族基线；Cordis 使用 `~4.2.2-alpha.4` / override `4.2.2-alpha.4`，Schemastery 使用 `~3.20.2-alpha.4` / override `3.20.2-alpha.4`。继续遵守 ADR-0008：官方包不进入 `dependencies`，只保留 peer/dev-only，profile 运行时解析 DSH 安装目录的副本。此处的 `engines.node >=20` 是 alpha.2 当时的历史基线；ADR-0016 后续将运行时最低版本提升为 `>=22.19.0`，当前 manifest 以 ADR-0016 为准。
 
 ### D3：TypeScript-first 源码与构建产物边界
 

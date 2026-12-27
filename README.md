@@ -45,8 +45,8 @@
 - **💾 乐观缓存** — 内存结果缓存，1–86400 秒 TTL、64 条上限，配置或凭据变化即时失效
 - **🤖 DeepSeek 官方接入** — 伞内使用 Anthropic 兼容 Messages 协议和插件自有 pinned transport，从不以官方 id 注册，`WEB_DUPLICATE_PROVIDER` 永不触发
 - **🔒 凭据安全（`UM_WS_` 命名空间）** — 配置只存引用名，密钥本体留在凭据库或环境变量；引用默认带 `UM_WS_` 前缀与官方包隔离，旧引用值一次性拷贝迁移且**绝不删除**
-- **🎨 官方 primitives 设置卡** — 卡片整体重建在 DSH 官方 `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField` 之上：插件页行内直接渲染总开关、默认源、并发、单源最久等待、缓存与 provider 列表，密钥值经官方凭据接口写入凭据库，密钥字面量绝不落设置文件
-- **🛡️ 写前双闸校验** — 宿主侧按 `this` / 首参 fiber 的 `Config` 身份与插件名双重限定本插件行的预持久化瀑布 + 客户端保存前镜像校验：被拒绝的写入不会落盘，非法候选在离开浏览器前即被双语警示拦下，不会出现部分落盘
+- **🎨 官方 primitives 设置卡** — 卡片使用 DSH 官方 `SettingsForm` / `SettingsValueField` / `SettingsSecretField`，由插件自有表单模型管理暂存、校验和保存：插件页行内直接渲染总开关、默认源、并发、单源最久等待、缓存与 provider 列表，密钥值经官方凭据接口写入凭据库，密钥字面量绝不落设置文件
+- **🛡️ 写前双闸校验** — 宿主侧按 `this` / 首参 fiber 的 `Config` 身份与插件名双重限定本插件行的预持久化瀑布 + 客户端保存前镜像校验：非法候选在离开浏览器前即被双语警示拦下，不会发出 settings 或 credential 写入；远程服务拒绝时保留草稿并显示失败
 
 <a id="sources"></a>
 
@@ -74,8 +74,8 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 | TypeScript（仅源码开发/构建） | 7.1.2（devDependency；`pnpm typecheck` 类型检查、`pnpm build` 构建） |
 
 > ⚠️ **为什么是 `>=0.4.0-alpha.2 <0.5.0-0`，以及旧桌面安装何时需要重装**
-> `0.4.0-alpha.1 → 0.4.0-alpha.2`：下界原样带 `-alpha.2` 后缀以匹配当前预发布运行版；上界 `<0.5.0-0` 用 `-0` 哨兵挡住未审计的 `0.5.0-*` 预发布（宿主 preflight 用 `includePrerelease: true` 比较，裸 `<0.5.0` 会放行 `0.5.0-alpha.x`），同时接纳整个 `0.4.x`。Cordis peer `>=4.2.2-alpha.4 <5`、Schemastery peer `>=3.20.2-alpha.4 <4`，开发依赖、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 全族对齐宿主 `0.4.0-alpha.2`、`cordis@4.2.2-alpha.4`、`schemastery@3.20.2-alpha.4`（[ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)）。这是 single-track 窗口：`0.4.0-alpha.1` 及更早的 `0.4.x` 预发布不在内，`0.3.x` 宿主请使用 0.9.0。
-> 🧱 **TypeScript-first**：Host 与浏览器半边分别以 `src/index.ts`、`src/client.ts` 为维护源码，`pnpm build`（TypeScript 7.1.2，`scripts/build.mjs`）生成 `lib/index.js`、`lib/client.js`；包入口、设置卡单文件 wrapper、`um-web-search` 命名空间与 `providers[]` 结构保持不变。`pnpm typecheck` 执行 `tsc -p tsconfig.json --noEmit`；客户端构建产物仍保持 `window.__ModuleLoader__.load` 单文件形态。
+> `0.4.0-alpha.1 → 0.4.0-alpha.2`：下界原样带 `-alpha.2` 后缀以匹配开发基线（当前 live 已验证 `0.4.0-rc.1`）；上界 `<0.5.0-0` 用 `-0` 哨兵挡住未审计的 `0.5.0-*` 预发布（宿主 preflight 用 `includePrerelease: true` 比较，裸 `<0.5.0` 会放行 `0.5.0-alpha.x`），同时接纳整个 `0.4.x`。Cordis peer `>=4.2.2-alpha.4 <5`、Schemastery peer `>=3.20.2-alpha.4 <4`，开发依赖、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 全族对齐开发基线 `0.4.0-alpha.2`、`cordis@4.2.2-alpha.4`、`schemastery@3.20.2-alpha.4`（[ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)）。这是 single-track 窗口：`0.4.0-alpha.1` 及更早的 `0.4.x` 预发布不在内，`0.3.x` 宿主请使用 0.9.0。
+> 🧱 **TypeScript-first**：Host 装配/策略以 `src/index.ts` 为入口、端点/传输/错误/结果/协议/后端拆在 `src/host/**`，浏览器半边以 `src/client.ts` 为维护源码；`pnpm build`（TypeScript 7.1.2，`scripts/build.mjs`）生成完整的 `lib/` 树（`lib/index.js`、`lib/client.js`、`lib/host/**`）；包入口、设置卡单文件 wrapper、`um-web-search` 命名空间与 `providers[]` 结构保持不变。`pnpm typecheck` 执行严格 `tsc -p tsconfig.json --noEmit`；客户端构建产物仍保持 `window.__ModuleLoader__.load` 单文件形态。
 > `0.3.x → 0.4.0-alpha.1`（历史，ADR-0014）：旧窗口 `<0.4.0-0` 会拒绝 `0.4.0-alpha.1`（`incompatible-version`，bundle 被整包跳过）。当时新下界原样带 `-alpha.1` 后缀；客户端 `inject` 的关联服务键改为 `remote:credentials`（cordis 4.2.2 的 `:` 键语法），依赖基线与锁文件全族对齐 `0.4.0-alpha.1`（[ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)）。
 > `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。当前实现同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。
 > `0.1.7 → 0.2.0`：预发布版只被同 `[major,minor,patch]` 元组的比较器命中，旧窗口会把运行时闭包解析到 0.1.7-rc.2（ADR-0007）。
@@ -165,7 +165,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | `numResults` | 默认结果数 1–20（Exa / DeepSeek 默认 5，Parallel 默认 10）；REST 请求构造器会对 Exa / Parallel 截断到 1–10 |
 | `params` | Exa `searchType`（`auto` / `neural` / `keyword`）；Parallel `mode`（`turbo` / `fast` / `basic` / `advanced`）；DeepSeek `model`（默认 `deepseek-v4-flash`）与 `maxUses`（默认 5） |
 
-> 🔒 自定义付费端点必须使用 HTTPS；匿名 MCP 可使用显式允许的公共 HTTP(S) 端点。字面量回环、私网、link-local、metadata、DNS 解析到私网和非 HTTP(S) 地址会在运行时拒绝，直接连接会固定到预检地址且禁止重定向。代理路径遵循 DSH 的出站代理策略，代理本身必须可信。
+> 🔒 自定义付费端点必须使用 HTTPS；匿名 MCP 可使用显式允许的公共 HTTP(S) 端点。字面量回环、私网、link-local、metadata、IPv6 特殊/转换前缀、userinfo/query/fragment、DNS 解析到私网和非 HTTP(S) 地址会在运行时拒绝，直接连接会固定到预检地址且禁止重定向；单个上游响应体超过 2 MiB 会在读取时取消。代理路径遵循 DSH 的出站代理策略，代理本身必须可信。
 
 > 部署边界：使用代理时，代理可以代表请求方解析目标地址；请在 DSH 出站代理或网络防火墙继续配置目标 allowlist。
 
@@ -211,7 +211,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 
 <small>「调用方取消」与「单源超时」都是 `WEB_ABORTED`，但语义不同：前者是整次搜索停止（终态），后者只说明**这一次尝试**没救了，链会换下一个档位/数据源继续。两者都不进缓存；此外并发模式下只要有源因超时被放弃，本次合并结果整体不进缓存（部分答案不该被钉死整个 TTL）。</small>
 
-<small>DeepSeek 官方档不暴露 HTTP 状态，按其官方类的消息形态做三档分类：消息含 `(HTTP NNN)` 时按上表判定；已知不可降级形态（无 `web_search_tool_result`、unprocessable body、`search request failed`、`credential resolution failed`）不降级。</small>
+<small>DeepSeek 由插件自有 Anthropic Messages adapter 直接处理：HTTP 401/402/403/429/5xx 按上表判定；`web_search_tool_result_error` 的配额/限流/不可用错误可降级，非法输入、畸形响应和网络失败不降级。工具错误不再被当作空成功结果。</small>
 
 <a id="credentials"></a>
 
@@ -234,9 +234,10 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | 搜索返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` | 总开关关闭。`web` 行已指向本插件，`enabled` 为 `false` 时不回退其他后端；在设置卡开启 `enabled` |
 | `web_fetch` 报 `WEB_PROVIDER_AMBIGUOUS` | profile 的 `web` 行 `fetchProvider` 被漏写删除（patch 整体替换语义）。写全需保留的键（含 `fetchProvider: http`） |
 | 未配置 `searchProvider` 时搜索报 `WEB_PROVIDER_AMBIGUOUS` 或选到官方源 | 0.4 seam 在未配置 `searchProvider` 时先选当前模型路由偏好的可用官方源（`deepseek-official` 或 `deepseek-search-api`），再选唯一可用源，多可用且无路由偏好源时抛 `WEB_PROVIDER_AMBIGUOUS`。本插件还注册 `um-web-search` 与共享可用性的兼容别名 `exa`，因此只启用本插件时也可能出现两个可用 id；本 bundle 已默认写 `searchProvider: um-web-search`，手工挂载或改回自动选择时需按需显式写该键 |
-| 设置卡保存被拒并弹出双语警示 | 客户端写前校验拦下了非法候选（重复 / 空白的 provider id、重复 / 非法的 key 引用、越界并发、不在列表中的默认源）。按提示修正后重试 —— 被拒保存不会部分落盘 |
+| 设置卡保存被拒并弹出双语警示 | 客户端写前校验拦下了非法候选（重复 / 空白的 provider id、重复 / 非法 / 失效的 key 引用、不可用的 key 值、越界并发、不在列表中的默认源或错误的结构化草稿）。按提示修正后重试 —— 这类候选不会发出 settings 或 credential 写入；远程服务拒绝会保留草稿并显示失败 |
 | 参数编辑被拒或保存后提示参数无效 | 数字、布尔值或 JSON 参数无法还原为原有类型；修正输入后再保存，卡片会保留草稿而不会写入字符串 |
-| 自定义端点显示不可用 | 端点必须是 HTTP(S) 地址；字面量回环、私网、link-local、metadata 和非 HTTP(S) 目标会被拒绝。需要内网服务时使用受控公网网关 |
+| 自定义端点显示不可用 | 端点必须是 HTTP(S) 地址；字面量回环、私网、link-local、metadata、IPv6 特殊/转换前缀、userinfo/query/fragment 和非 HTTP(S) 目标会被拒绝。需要内网服务时使用受控公网网关 |
+| 上游返回超大响应 | 单个 HTTP/MCP/DeepSeek 响应体超过 2 MiB 会在读取时取消并报 `WEB_PROVIDER_ERROR`；缩小 provider 返回内容后重试 |
 | 已存 `providers` 显示为内置默认并带双语警示 | 存的值是对象而非数组（旧格式或其他插件写入）。卡片以内置三源回退渲染，并拒绝保留该形状的保存 |
 | 配好了数据源但仍报不可用 | 依次检查：总开关、provider `enabled`、档位开关、密钥是否存在且未被环境变量遮蔽为只读 |
 | 想换回官方搜索后端 | 卸载本插件（bundle 层随包移除即回到路由感知默认 `deepseek-official` / `deepseek-search-api`），或在 profile patch 显式写 `web` 行（写全 `fetchProvider`） |
@@ -255,7 +256,7 @@ pnpm test
 
 | 文件 | 覆盖范围 |
 | --- | --- |
-| `tests/plugin.test.mjs` | 策略状态机、缓存、降级语义、并发扇出、DeepSeek 包装、`UM_WS_` 迁移、`apply` 挂载、瀑布作用域与真实 cordis 引擎校验集成 |
+| `tests/plugin.test.mjs` | 策略状态机、缓存、降级语义、并发扇出、DeepSeek adapter、`UM_WS_` 迁移、`apply` 挂载、瀑布作用域与真实 cordis 引擎校验集成 |
 | `tests/boundary.test.mjs` | 边界与契约：链式降级、clamp、端点安全、缓存逐出、state machine 细节、manifest 窗口、依赖族版本与 TypeScript-first 工具链契约 |
 | `tests/render.test.mjs` | 浏览器半边（`src/client.ts` 的构建产物 `lib/client.js`）在 React stub + 官方 primitives stub 上的渲染、path op、写前校验与保存竞态契约 |
 | `tests/version.test.mjs` | dev 版本链路 |
@@ -272,7 +273,7 @@ pnpm test:visual:update    # 刷新快照基线
 - 覆盖插件自有的组合与交互（挂载时机、暂存与保存的 path op、provider 排序、密钥写入与徽章、校验阻断）；官方组件自身的像素不在断言范围内
 - 更新快照基线前，改过 fixture 需先跑 `node tests/render-visual.mjs` 重新生成页面
 
-> 测试以 `lib/` 构建产物为被测对象（维护源码在 `src/`）。`pnpm test` 会先执行 `pnpm run build` 与 `pnpm run typecheck`，再运行 node:test；`pnpm test:visual` 不自动构建，需先运行 `pnpm build`。本文不固定用例数量，以当次 runner 输出为准。
+> 测试以 `lib/` 构建产物为被测对象（维护源码在 `src/`）。`pnpm test` 会先执行 `pnpm run build` 与 `pnpm run typecheck`，再运行 node:test；`pnpm test:visual` 会先通过 `build:check` 确认客户端产物与源码一致。本文不固定用例数量，以当次 runner 输出为准。
 
 <a id="development"></a>
 
@@ -292,10 +293,9 @@ pnpm pack --dry-run --json
 pnpm audit --audit-level=high
 ```
 
-`src/index.ts`（Host）与 `src/client.ts`（浏览器卡片）是 TypeScript-first 维护源码，使用 **TypeScript 7.1.2**：
-`pnpm typecheck` 执行 `tsc -p tsconfig.json --noEmit`；`pnpm build` 执行 `node scripts/build.mjs`，生成 `lib/index.js`、
-`lib/client.js`。`tests/` 与视觉 fixture 读取 `lib/` 构建产物，修改 `src/` 后请先 `pnpm build`
-再测试或 link 到 DSH profile。
+`src/index.ts`（Host 装配/策略）与 `src/client.ts`（浏览器卡片）是维护源码，Host 的端点、传输、错误、结果、协议与 backends 拆在 `src/host/`；使用 **TypeScript 7.1.2** 的严格类型检查：
+`pnpm typecheck` 执行 `tsc -p tsconfig.json --noEmit`；`pnpm build` 执行 `node scripts/build.mjs`，完整发布 `lib/index.js`、`lib/client.js` 与 `lib/host/**` 树。`tests/` 与视觉 fixture 读取 `lib/` 构建产物，修改 `src/` 后请先 `pnpm build`
+再测试或 link 到 DSH profile。严格类型与模块边界见 [ADR-0017](./.um.agents/constraints/ADR-0017-strict-types-host-modules.md)。
 
 本地 checkout 可以直接 link 到 DSH 的 `web` profile：
 
@@ -324,8 +324,8 @@ pnpm dev:version          # 生成形如 <base>.<yyyyMMddHHmmss>（基版 + 14 �
 pnpm dev:version:reset    # 还原为基版
 ```
 
-- 版本码秒级唯一、严格单调；脚本同步 `package.json` 与 `lib/index.js` 的 `VERSION`，失步即硬报错
-- `scripts/dev-version.mjs` 同时预检并同步 `src/index.ts` 与生成产物 `lib/index.js` 的 `VERSION`；修改源码或构建产物后若版本不一致会在写入前硬失败
+- 版本码秒级唯一、严格单调；脚本同步 `package.json`、`src/host/constants.ts` 与 `lib/host/constants.js` 的 `VERSION`，失步即硬报错
+- `scripts/dev-version.mjs` 同时预检并同步 `src/host/constants.ts` 与生成产物 `lib/host/constants.js` 的 `VERSION`；`node scripts/dev-version.mjs --check` 只做预检不写文件，任何目标缺失或版本不一致都会在写入前硬失败
 - 历史记录在本地 `.um.agents/memory/`（不入库）
 - **dev 版本不提交、不打 tag、不进 CHANGELOG** —— 提交/发布仅针对基版
 
@@ -406,9 +406,11 @@ pnpm dev:version:reset    # 还原为基版
 | [ADR-0010](./.um.agents/constraints/ADR-0010-dependency-upgrade-leftovers.md) | 依赖升级与审查遗留项收口：Playwright 1.66、keyed slot 的 order 移除、缓存拷贝 29×、describe 64 分批 |
 | [ADR-0011](./.um.agents/constraints/ADR-0011-deep-review-fixes.md) | 全深度审查修复：client/Host 语义对齐、abort 不缓存、降级单一裁决、prime 尾沿重跑、凭据三态 |
 | [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | 遗留收口：并发软期限（挂死源不再阻塞）、params 按原类型还原 |
-| [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | 单源最久等待（默认 5 分钟，可配置 10–3600s）：竞速式截断、不残留计时器 |
+| [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | 历史单源超时决策（原默认 5 分钟）；当前默认值与总预算见已收口的 ADR-0016 |
 | [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | DSH 0.4.0-alpha.1 单轨适配：`remote:credentials` 关联服务键、`>=0.4.0-alpha.1 <0.5.0-0` 窗口与 0.4 依赖族基线 |
 | [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) | DSH 0.4.0-alpha.2 / Cordis 4.2.2-alpha.4 / Schemastery 3.20.2-alpha.4 对齐与 TypeScript-first 迁移：`src/index.ts`、`src/client.ts` 为源码，TypeScript 7.1.2 构建到 `lib/*.js` |
+| [ADR-0016](./.um.agents/constraints/ADR-0016-secure-transport-search-budget.md) | 搜索传输安全与预算：固定 undici dispatcher、DNS/HTTPS 阻断、单源/总预算与取消语义 |
+| [ADR-0017](./.um.agents/constraints/ADR-0017-strict-types-host-modules.md) | 严格 TypeScript、Host 模块边界、完整 `lib/` 生成树，以及 Client 自有公开表单模型 |
 | [Parallel 接口调研档案](./.um.agents/constraints/parallel-search-research.md) | Parallel REST / MCP 的形态对照、与 Exa 的差异与风险点 |
 | [硬编码语义索引](./.um.agents/constraints/hardcode-index.md) | 全部硬编码值的短路径登记表，升级时按短路径逐处同步 |
 

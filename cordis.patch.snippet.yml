@@ -1,4 +1,4 @@
-# 本文件是用户侧可选覆盖模板（DSH 0.4.0-alpha.2；当前适用于插件 0.10.0；官方包自 0.7.x
+# 本文件是用户侧可选覆盖模板（DSH 0.4.0-alpha.2；当前适用于插件 0.11.0；官方包自 0.7.x
 # 起改为 peer/dev-only，profile 内不再有官方副本，见 ADR-0008）。
 #
 # 插件作为 dsh.bundle 安装时，注册行（insert um-web-search → um-dsh-websearch）
@@ -6,7 +6,7 @@
 # `web` 行指向本插件。
 #
 # 需要非出厂配置时，把下面的行追加到 profile 的 cordis.patch.yml
-# （例如 C:\Users\um\.dsh\profiles\web\cordis.patch.yml，顶层列表追加）。
+# （例如 %USERPROFILE%\.dsh\profiles\web\cordis.patch.yml，顶层列表追加）。
 #
 # 关键语义（官方 loader）：按 id 定向的 patch **整体替换**目标行的 `config`
 # （dsh-app-boot/lib/index.js:584-587 的浅写），不是深合并 —— 必须重述该行
