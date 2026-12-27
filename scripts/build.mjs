@@ -9,6 +9,7 @@ const tsc = join(root, "node_modules", "typescript", "bin", "tsc");
 const prettier = join(root, "node_modules", "prettier", "bin", "prettier.cjs");
 const libDir = join(root, "lib");
 const scratchRoot = join(root, ".um.agents", "tmp");
+const backupDir = join(scratchRoot, "um-dsh-websearch-lib-backup");
 const checkOnly = process.argv.includes("--check");
 
 function runNode(args, label) {
@@ -95,7 +96,6 @@ async function assertFreshAgainstLib(outputDir) {
 
 async function publishFreshLib(outputDir) {
 	const staging = await mkdtemp(join(scratchRoot, "um-dsh-websearch-publish-"));
-	let backup;
 	try {
 		for (const generated of await walkFiles(outputDir)) {
 			if (generated.endsWith(".prettierignore")) continue;
@@ -103,7 +103,7 @@ async function publishFreshLib(outputDir) {
 			await mkdir(dirname(target), { recursive: true });
 			await copyFile(generated, target);
 		}
-		backup = join(scratchRoot, `um-dsh-websearch-lib-backup-${process.pid}-${Date.now()}`);
+		let backup = backupDir;
 		try {
 			await rename(libDir, backup);
 		} catch (error) {
@@ -113,12 +113,42 @@ async function publishFreshLib(outputDir) {
 		try {
 			await rename(staging, libDir);
 		} catch (error) {
-			if (backup !== undefined) await rename(backup, libDir).catch(() => {});
+			if (backup !== undefined) {
+				try {
+					await rename(backup, libDir);
+				} catch (restoreError) {
+					throw new Error(`lib publish failed and automatic restore failed; backup remains at ${backupDir}`, {
+						cause: restoreError,
+					});
+				}
+			}
 			throw error;
 		}
 		if (backup !== undefined) await rm(backup, { recursive: true, force: true });
 	} finally {
 		await rm(staging, { recursive: true, force: true });
+	}
+}
+
+async function pathExists(path) {
+	try {
+		await access(path, constants.F_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function recoverInterruptedPublish() {
+	if (!(await pathExists(backupDir))) return;
+	if (await pathExists(libDir)) {
+		await rm(backupDir, { recursive: true, force: true });
+		return;
+	}
+	try {
+		await rename(backupDir, libDir);
+	} catch (error) {
+		throw new Error(`lib publish backup remains at ${backupDir} and could not be restored`, { cause: error });
 	}
 }
 
@@ -128,6 +158,7 @@ async function main() {
 		// Keep the compiler output in one unique, gitignored directory. The harness
 		// may confine child processes from writing to the OS temp directory.
 		await mkdir(scratchRoot, { recursive: true });
+		if (!checkOnly) await recoverInterruptedPublish();
 		outputDir = await mkdtemp(join(scratchRoot, "um-dsh-websearch-build-"));
 		const prettierIgnorePath = join(outputDir, ".prettierignore");
 		await writeFile(prettierIgnorePath, "", "utf8");
