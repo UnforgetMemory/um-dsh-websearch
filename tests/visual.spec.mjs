@@ -134,22 +134,20 @@ test("the master switch stages enabled and enables the save button", async ({ pa
 test("save sends exactly the expected scope.mutate ops, providers as ONE path op", async ({ page }) => {
 	await open(page);
 	// Two write-only controls staged: the master switch and the provider list.
-	// Each one writes itself, so the save issues one mutation per control — the
-	// contract under test is the SHAPE of each op, never a per-element write.
+	// Both ride one revision-fenced mutation; providers is still one whole path op.
 	await sw(page, "启用网页搜索").click();
 	await sw(page, "Exa").click();
 	await saveButton(page).click();
-	await expect.poll(async () => (await scopeCalls(page)).length).toBe(2);
+	await expect.poll(async () => (await scopeCalls(page)).length).toBe(1);
 
 	const calls = await scopeCalls(page);
-	expect(calls).toHaveLength(2);
-	expect(calls[0].ops).toEqual([{ op: "set", path: ["enabled"], value: true }]);
-	expect(calls[1].ops).toHaveLength(1);
-	expect(calls[1].ops[0].op).toBe("set");
-	expect(calls[1].ops[0].path).toEqual(["providers"]);
-	expect(calls[1].ops[0].value).toHaveLength(3);
-	expect(calls[1].ops[0].value.map((provider) => provider.id)).toEqual(["exa", "parallel", "deepseek"]);
-	expect(calls[1].ops[0].value[0].enabled).toBe(false);
+	expect(calls[0].ops).toHaveLength(2);
+	expect(calls[0].ops[0]).toEqual({ op: "set", path: ["enabled"], value: true });
+	expect(calls[0].ops[1].op).toBe("set");
+	expect(calls[0].ops[1].path).toEqual(["providers"]);
+	expect(calls[0].ops[1].value).toHaveLength(3);
+	expect(calls[0].ops[1].value.map((provider) => provider.id)).toEqual(["exa", "parallel", "deepseek"]);
+	expect(calls[0].ops[1].value[0].enabled).toBe(false);
 	// Never per-element writes: one path op carries the whole list.
 	expect(calls.flatMap((call) => call.ops).filter((op) => op.path[0] === "providers")).toHaveLength(1);
 	expect(calls.flatMap((call) => call.ops).filter((op) => op.path.length > 1)).toHaveLength(0);
@@ -252,7 +250,11 @@ test("a blank key draft calls nothing", async ({ page }) => {
 	await expect(input).toHaveValue("");
 	// Typing stages the literal; clearing it drops the draft again.
 	await input.fill("sk-typed");
+	await expect(input).toHaveValue("sk-typed");
+	await expect.poll(async () => (await state(page)).keys[EXA_KEY]).toBe("sk-typed");
 	await expect(saveButton(page)).toBeEnabled();
+	// Let the stub's scheduled full re-render finish before touching the next DOM node.
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 	await input.fill("");
 	await expect(input).toHaveValue("");
 	// Nothing is staged, so the form is clean: there is nothing to save and
@@ -299,10 +301,10 @@ test("describe drives the configured badge and credentials/reference-updated ref
 
 test("an unparseable providers draft is refused instead of coerced to an empty list", async ({ page }) => {
 	await open(page);
-	// The settings model has no parse spec for a write-only control, so the form
-	// itself cannot know the draft is corrupt; the CARD refuses it on save.
+	// The card's own model marks an unparseable structured draft invalid and
+	// disables the button; the controller's direct save face still refuses it.
 	await page.evaluate(() => window.__testLog.edit("providers", "{not json"));
-	await expect(saveButton(page)).toBeEnabled();
+	await expect(saveButton(page)).toBeDisabled();
 	// The committed list is what renders while the draft cannot be parsed.
 	expect((await state(page)).providers.map((provider) => provider.id)).toEqual(["exa", "parallel", "deepseek"]);
 

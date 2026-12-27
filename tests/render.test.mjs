@@ -14,14 +14,10 @@ import { readFileSync } from "node:fs";
  * components record their props, and the shipped `lib/client.js` evaluated
  * through its `window.__ModuleLoader__` wrapper.
  *
- * The one piece that is NOT a bare prop recorder is `SettingsFormModel` (and
- * its two field specs): the real one cannot be imported here because the
- * published bundle imports CSS modules and `@deepseek-ai/dsh-client-store`,
- * neither of which resolves outside a browser bundle. The copy below mirrors
- * the published `@deepseek-ai/dsh-client-ui-primitives@0.4.0-alpha.1` form-model
- * contract as a test-only mirror contract, because the card's staged-draft
- * semantics (one `mutate` for every scalar op, blank write-only drafts dropped,
- * the staged baseline as the revision fence) ARE what these tests assert.
+ * The form model itself belongs to the plugin: this suite supplies only the two
+ * public field-spec factories the adapter consumes. Keeping the primitives stub
+ * free of the primitives' form model catches accidental coupling to its private
+ * implementation details (`plan`, `failed`, and `publish`).
  */
 
 // ---- Minimal React stub: enough surface for one real component call per frame. ----
@@ -75,7 +71,7 @@ const jsxRuntime = {
 	jsxs: (type, config, key) => element(type, config, key),
 };
 
-// ---- SettingsFormModel: mirror of the official primitives' form model. ----
+// ---- Public field specs: the adapter's only form-model dependency. ----
 /** Whole-number field spec. Mirrors ui-primitives settingsNumberField (src/client/settings-form/form-model.ts:147-160). */
 function settingsNumberField(field) {
 	return {
@@ -100,160 +96,6 @@ function settingsTextField(field) {
 		},
 	};
 }
-/** The snapshot store `bind` publishes through. */
-function createSnapshotStore(initial) {
-	let snapshot = initial;
-	const listeners = new Set();
-	return {
-		getSnapshot: () => snapshot,
-		set(next) {
-			if (next === snapshot) return;
-			snapshot = next;
-			for (const listener of [...listeners]) listener();
-		},
-		subscribe(listener) {
-			listeners.add(listener);
-			return () => listeners.delete(listener);
-		},
-	};
-}
-/** Staged edits over one scope. Mirrors ui-primitives SettingsFormModel (src/client/settings-form/form-model.ts:186-384). */
-class SettingsFormModel {
-	constructor(scope, specs, secrets = []) {
-		this.scope = scope;
-		this.specs = new Map(specs.map((spec) => [spec.field, spec]));
-		this.secretSpecs = new Map(secrets.map((spec) => [spec.field, spec]));
-		this.staged = new Map();
-		this.listeners = new Set();
-		this.saving = false;
-		this.failed = false;
-		this.unsubscribe = scope.subscribe(() => this.publish());
-	}
-	bind(project) {
-		const store = createSnapshotStore(project());
-		this.listeners.add(() => store.set(project()));
-		return store;
-	}
-	shell() {
-		const snapshot = this.scope.getSnapshot();
-		const plan = this.plan();
-		return {
-			available: snapshot.status === "ready",
-			writable: snapshot.writable,
-			dirty: plan.length > 0,
-			invalid: plan.some((item) => item.run === undefined && item.op === undefined),
-			saving: this.saving,
-			failed: this.failed,
-		};
-	}
-	field(field) {
-		const staged = this.staged.get(field);
-		if (this.secretSpecs.has(field)) return { text: staged?.text ?? "", overridden: false, invalid: false };
-		const spec = this.spec(field);
-		if (staged === undefined) {
-			return { text: spec.format(this.sectionValue(field)), overridden: this.stored(field), invalid: false };
-		}
-		const write = staged.clear ? { kind: "clear" } : spec.parse(staged.text);
-		return { text: staged.text, overridden: write?.kind === "set", invalid: write === undefined };
-	}
-	actions() {
-		return {
-			edit: (field, text) => this.stage(field, { text, clear: false }),
-			resetField: (field) => this.stage(field, { text: this.spec(field).format(this.baseValue(field)), clear: true }),
-			save: () => this.save(),
-			discard: () => {
-				if (this.staged.size === 0 && !this.failed) return;
-				this.staged.clear();
-				this.baseline = undefined;
-				this.failed = false;
-				this.publish();
-			},
-		};
-	}
-	async save() {
-		const plan = this.plan();
-		if (
-			!plan.length ||
-			this.saving ||
-			!this.scope.getSnapshot().writable ||
-			plan.some((item) => item.run === undefined && item.op === undefined)
-		)
-			return;
-		this.saving = true;
-		this.failed = false;
-		this.publish();
-		try {
-			const ops = plan.flatMap((item) => (item.op === undefined ? [] : [item.op]));
-			let landed = !ops.length || (await this.scope.mutate(ops, this.baseline?.revision));
-			if (!landed) {
-				this.failed = true;
-				return;
-			}
-			for (const item of plan) if (item.run) landed = (await item.run()) && landed;
-			if (landed) {
-				this.staged.clear();
-				this.baseline = undefined;
-			}
-			this.failed = !landed;
-		} catch {
-			this.failed = true;
-		} finally {
-			this.saving = false;
-			this.publish();
-		}
-	}
-	dispose() {
-		this.unsubscribe();
-		this.listeners.clear();
-	}
-	plan() {
-		const plan = [];
-		for (const [field, staged] of this.staged) {
-			const secret = this.secretSpecs.get(field);
-			if (secret !== undefined) {
-				const value = staged.text.trim();
-				if (value !== "") plan.push({ field, run: () => secret.write(value) });
-				continue;
-			}
-			const spec = this.spec(field);
-			if (staged.clear) {
-				if (this.stored(field)) plan.push({ field, op: { op: "unset", path: [field] } });
-				continue;
-			}
-			if (staged.text === spec.format(this.sectionValue(field))) continue;
-			const write = spec.parse(staged.text);
-			if (write === undefined) plan.push({ field });
-			else if (write.kind === "clear") plan.push({ field, op: { op: "unset", path: [field] } });
-			else plan.push({ field, op: { op: "set", path: [field], value: write.value } });
-		}
-		return plan;
-	}
-	stage(field, edit) {
-		this.baseline ??= this.scope.getSnapshot();
-		this.staged.set(field, edit);
-		this.failed = false;
-		this.publish();
-	}
-	spec(field) {
-		const spec = this.specs.get(field);
-		if (spec === undefined) throw new Error(`plugin card has no field ${field}`);
-		return spec;
-	}
-	sectionValue(field) {
-		return this.scope.getSnapshot().value?.[field];
-	}
-	baseValue(field) {
-		return this.scope.getSnapshot().base?.[field];
-	}
-	stored(field) {
-		const user = this.scope.getSnapshot().user;
-		return user !== undefined && Object.hasOwn(user, field);
-	}
-	publish() {
-		for (const listener of this.listeners) listener();
-	}
-}
-
 // ---- Primitives stub: simple functions recording their props. ----
 const host = (type, props, children) => ({ type, props: { ...props, children }, children });
 const icon = (name) => (props) => {
@@ -261,7 +103,6 @@ const icon = (name) => (props) => {
 	return host("span", { "data-icon": name }, []);
 };
 const Primitives = {
-	SettingsFormModel,
 	settingsTextField,
 	settingsNumberField,
 	/** Mirrors the official form's unavailable/read-only notices and its save gate. */
@@ -435,7 +276,7 @@ function makeSnapshot({
 	enabled = false,
 	defaultProvider = "exa",
 	concurrency = 1,
-	sourceTimeoutSeconds = 300,
+	sourceTimeoutSeconds = 24,
 	cache = { enabled: false, ttlSeconds: 60 },
 	providers = trio(),
 	base = { enabled: true },
@@ -487,7 +328,11 @@ function makeScope(initial, control) {
 		},
 		async mutate(ops, expectedRevision) {
 			mutations.push({ ops: structuredClone(ops), expectedRevision });
-			if (control.reject) return false;
+			if (
+				control.reject ||
+				(control.rejectStale && expectedRevision !== undefined && expectedRevision !== snapshot.revision)
+			)
+				return false;
 			if (control.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, control.delayMs));
 			snapshot = { ...snapshot, value: applyOps(snapshot.value, ops) };
 			notify();
@@ -513,7 +358,11 @@ function makeScope(initial, control) {
 // ---- Harness: the five injected services, wired the way the Host wires them. ----
 function makeHarness(options = {}) {
 	const lang = options.lang ?? "en";
-	const control = { reject: options.rejectMutations === true, delayMs: options.mutateDelayMs };
+	const control = {
+		reject: options.rejectMutations === true,
+		delayMs: options.mutateDelayMs,
+		rejectStale: options.rejectStaleMutations === true,
+	};
 	const bundles = {};
 	const registerCalls = [];
 	const t = (key, params) => {
@@ -684,6 +533,15 @@ function makeHarness(options = {}) {
 }
 /** One `setTimeout(…, 0)` flush for the card's fire-and-forget credential reads. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** Wait for the adapter's void save action to finish publishing its outcome. */
+async function settleSave(harness, face = harness.face()) {
+	face.save();
+	for (let attempt = 0; attempt < 200; attempt += 1) {
+		await flush();
+		if (!harness.state().saving) return;
+	}
+	throw new Error("save did not settle");
+}
 
 // ---- Traversal: one walk per render, recording text, host nodes, and props. ----
 function invokeComponent(node) {
@@ -894,7 +752,7 @@ test("save: section scalars ride ONE mutate carrying both path ops and the scope
 	const face = h.face();
 	face.edit("defaultProvider", "  parallel  ");
 	face.edit("concurrency", "3");
-	await face.save();
+	await settleSave(h, face);
 	assert.equal(h.mutations.length, 1, "one mutation for every scalar op");
 	assert.deepEqual(h.mutations[0].ops, [
 		{ op: "set", path: ["defaultProvider"], value: "parallel" },
@@ -910,7 +768,7 @@ test("save: the whole provider list rides ONE providers path op, never per-eleme
 	const face = h.face();
 	const next = h.state().providers.map((provider) => ({ ...provider, enabled: provider.id !== "deepseek" }));
 	face.edit("providers", JSON.stringify(next));
-	await face.save();
+	await settleSave(h, face);
 	assert.equal(h.mutations.length, 1, "one mutation for the whole array");
 	assert.equal(h.mutations[0].ops.length, 1, "and one single path op inside it");
 	assert.equal(h.mutations[0].ops[0].op, "set");
@@ -930,29 +788,24 @@ test("save: the whole provider list rides ONE providers path op, never per-eleme
 	assert.equal(h.mutations[0].expectedRevision, 7);
 });
 
-test("save: cache rides one object op and enabled one boolean op", async () => {
+test("save: cache and enabled share one revision-fenced mutate", async () => {
 	const h = makeHarness();
 	const face = h.face();
 	face.edit("cache", JSON.stringify({ enabled: true, ttlSeconds: 120 }));
 	face.edit("enabled", "true");
-	await face.save();
-	assert.deepEqual(
-		h.mutations.map((mutation) => mutation.ops),
-		[
-			[{ op: "set", path: ["cache"], value: { enabled: true, ttlSeconds: 120 } }],
-			[{ op: "set", path: ["enabled"], value: true }],
-		],
-	);
-	assert.ok(
-		h.mutations.every((mutation) => mutation.expectedRevision === 7),
-		"every write carries the same fence",
-	);
+	await settleSave(h, face);
+	assert.equal(h.mutations.length, 1, "all section writes share one mutate");
+	assert.deepEqual(h.mutations[0].ops, [
+		{ op: "set", path: ["cache"], value: { enabled: true, ttlSeconds: 120 } },
+		{ op: "set", path: ["enabled"], value: true },
+	]);
+	assert.equal(h.mutations[0].expectedRevision, 7, "the shared mutate carries the initial fence");
 });
 
 test("save: an out-of-range cache TTL clamps back to the default instead of writing garbage", async () => {
 	const h = makeHarness();
 	h.face().edit("cache", JSON.stringify({ enabled: true, ttlSeconds: "99999" }));
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations[0].ops[0].value, { enabled: true, ttlSeconds: 60 });
 });
 
@@ -960,7 +813,7 @@ test("save: an emptied numeric draft clears the field with an unset op", async (
 	const h = makeHarness();
 	const face = h.face();
 	face.edit("concurrency", "");
-	await face.save();
+	await settleSave(h, face);
 	assert.deepEqual(h.mutations[0].ops, [{ op: "unset", path: ["concurrency"] }]);
 });
 
@@ -968,12 +821,61 @@ test("save: a refused mutation surfaces as state.failed and keeps every draft", 
 	const h = makeHarness({ rejectMutations: true });
 	const face = h.face();
 	face.edit("enabled", "true");
-	await face.save();
+	await settleSave(h, face);
 	assert.equal(h.mutations.length, 1);
 	assert.equal(h.state().failed, true);
 	assert.equal(h.state().dirty, true, "the draft stays so the user can correct it");
 	assert.equal(h.state().enabled, true, "and the staged value stays on screen");
-	assert.match(renderCard(h).plain, /did not accept these values/u);
+	assert.match(renderCard(h).plain, /did not accept every change/u);
+});
+
+test("save: the first draft revision fences a later scope change", async () => {
+	const h = makeHarness({ rejectStaleMutations: true });
+	const face = h.face();
+	face.edit("concurrency", "3");
+	h.commit({ ...h.scope.getSnapshot().value, concurrency: 2 });
+	await settleSave(h, face);
+	assert.equal(h.mutations.length, 1);
+	assert.equal(h.mutations[0].expectedRevision, 7, "the draft keeps its original revision fence");
+	assert.equal(h.state().failed, true, "a stale revision is reported as a failed save");
+	assert.equal(h.state().dirty, true, "the draft stays available for correction");
+	assert.equal(h.state().concurrency.text, "3", "the stale draft remains visible");
+});
+
+test("save: a structured-only edit still carries the first draft revision fence", async () => {
+	for (const [field, text] of [
+		["providers", JSON.stringify(makeSnapshot().value.providers)],
+		["enabled", "true"],
+		["cache", JSON.stringify({ enabled: true, ttlSeconds: 60 })],
+	]) {
+		const h = makeHarness({ rejectStaleMutations: true });
+		const face = h.face();
+		face.edit(field, text);
+		h.commit({ ...h.scope.getSnapshot().value, concurrency: 2 });
+		await settleSave(h, face);
+		assert.equal(h.mutations.length, 1, `${field} writes once`);
+		assert.equal(h.mutations[0].expectedRevision, 7, `${field} uses the initial revision, not the latest one`);
+		assert.equal(h.state().failed, true, `${field} stale save is reported`);
+		assert.equal(h.state().dirty, true, `${field} draft stays available`);
+	}
+});
+
+test("save: edits and discard during an in-flight save are refused", async () => {
+	const h = makeHarness({ mutateDelayMs: 20 });
+	const face = h.face();
+	face.edit("enabled", "true");
+	const save = face.save();
+	face.edit("defaultProvider", "parallel");
+	face.discard();
+	await flush();
+	assert.equal(h.state().saving, true);
+	await settleSave(h, face);
+	assert.equal(h.state().saving, false);
+	assert.equal(h.state().defaultProvider.text, "exa", "an edit during save is ignored");
+	assert.equal(h.state().enabled, true, "the committed save remains visible");
+	assert.equal(h.state().dirty, false);
+	assert.equal(h.mutations.length, 1);
+	assert.equal(save, undefined);
 });
 
 test("discard: every staged draft is dropped and the form is clean again", () => {
@@ -1008,7 +910,7 @@ test("providers: the row switch stages the toggled list and the save stores it",
 		"the row reflects the staged toggle",
 	);
 	assert.ok(propsOf(view, "Tag", (props) => props.children === h.t("roleOff")) !== undefined, "the role badge follows");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(
 		h.mutations[0].ops[0].value.map((provider) => [provider.id, provider.enabled]),
 		[
@@ -1044,7 +946,7 @@ test("providers: move down/up swaps the fallback order and the edges are inert",
 		["parallel", "exa", "deepseek"],
 		"an out-of-range move is a no-op",
 	);
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(
 		h.mutations[0].ops[0].value.map((provider) => provider.id),
 		["parallel", "exa", "deepseek"],
@@ -1110,7 +1012,7 @@ test("providers: the per-key fallback switches patch that entry of the staged ar
 		new RegExp(KEY_REF, "u"),
 		"the generated reference is the row title, never the reserved React key",
 	);
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations[0].ops[0].value[0].keys, [
 		{ ref: KEY_REF, enabled: false, allowFreeToPaid: true, allowPaidToFree: true },
 	]);
@@ -1129,7 +1031,7 @@ test("providers: tier, key strategy, and result-count edits stage and coerce on 
 	propsOf(renderCard(h, { seeds }), "SegmentedControl", (props) => props.id === "um-ws-primary-tier").onChange("free");
 	propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === "um-ws-num-results-exa").onEdit("15");
 	assert.equal(h.state().providers[0].numResults, "15", "a half-typed draft echoes verbatim");
-	await h.face().save();
+	await settleSave(h);
 	const [exa] = h.mutations[0].ops[0].value;
 	assert.equal(exa.keysStrategy, "random");
 	assert.equal(exa.primaryTier, "free");
@@ -1159,7 +1061,7 @@ test("providers: tier switches and base URL drafts stage, and the save trims the
 	toggle(h.t("freeEnabled"), true);
 	edit("um-ws-paid-url-exa", "  https://api.exa.ai/v2  ");
 	edit("um-ws-free-url-exa", " https://mcp.exa.ai/mcp ");
-	await h.face().save();
+	await settleSave(h);
 	const [exa] = h.mutations[0].ops[0].value;
 	assert.equal(exa.paid.enabled, false);
 	assert.equal(exa.free.enabled, true);
@@ -1225,7 +1127,7 @@ test("validation: an invalid provider parameter is refused before the wire", asy
 	const field = (name) =>
 		propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === `um-ws-param-exa-${name}`);
 	field("depth").onEdit("not a number");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, [], "an invalid typed parameter never crosses the wire");
 	assert.equal(h.state().failed, true, "the save is refused");
 	assert.equal(h.state().dirty, true, "the invalid draft stays visible for correction");
@@ -1236,11 +1138,12 @@ test("validation: edits are disabled while an asynchronous save is in flight", a
 	const face = h.face();
 	face.edit("enabled", "true");
 	const save = face.save();
+	assert.equal(save, undefined, "official SettingsFormActions.save is void");
 	await flush();
 	const view = renderCard(h);
 	assert.equal(propsOf(view, "Switch", (props) => props.label === "Enable web search").disabled, true);
 	assert.equal(propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-default-provider").disabled, true);
-	await save;
+	await settleSave(h, face);
 });
 
 // ---- controller: credentials ------------------------------------------------
@@ -1298,6 +1201,26 @@ test("keys: describe batches run concurrently and a failed batch does not hide t
 	assert.equal(h.state().credentials.UM_WS_CONC_64.configured, false, "the failed batch stays unknown");
 	assert.equal(h.state().credentials.UM_WS_CONC_129.configured, false, "the batch after the failure still published");
 	assert.equal(Object.keys(h.state().credentials).length, 130, "every reference receives an answer object");
+});
+
+test("keys: describe batch concurrency stays bounded for large reference sets", async () => {
+	const manyKeys = Array.from({ length: 300 }, (_, index) => ({
+		ref: `UM_WS_CAP_${index}`,
+		enabled: true,
+		allowFreeToPaid: false,
+		allowPaidToFree: false,
+	}));
+	const h = makeHarness({
+		snapshot: makeSnapshot({ providers: [{ ...exaProvider(), keys: manyKeys }] }),
+		describeDelayMs: 5,
+	});
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	assert.equal(h.describeCalls.length, 5, "300 references need five batches");
+	assert.ok(h.peakDescribeConcurrency > 1, "batches still overlap");
+	assert.ok(
+		h.peakDescribeConcurrency <= 4,
+		`at most four describe batches are in flight (got ${h.peakDescribeConcurrency})`,
+	);
 });
 
 test("keys: an unanswered reference reads as unknown, never as unconfigured", async () => {
@@ -1362,7 +1285,7 @@ test("keys: a typed value saves through the positional credentials wire face, ne
 	propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).onEdit("  sk-secret  ");
 	assert.equal(h.state().dirty, true, "a staged key value marks the form dirty");
 	assert.deepEqual(h.state().keys, { [KEY_REF]: "  sk-secret  " });
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.setCalls, [[KEY_REF, "sk-secret"]], "set(ref, value) is positional and the literal is trimmed");
 	assert.equal(
 		JSON.stringify(h.mutations).includes("sk-secret"),
@@ -1397,7 +1320,7 @@ test("keys: a blank or whitespace draft writes nothing and keeps the stored cred
 	propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).onEdit("   ");
 	assert.equal(h.state().dirty, false, "whitespace alone never marks the form dirty");
 	assert.deepEqual(h.state().keys, {});
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.setCalls, [], "no write is attempted for a blank draft");
 	assert.equal(h.mutations.length, 0);
 	assert.equal(h.credentialsStore.get(KEY_REF), "stored-key", "the stored credential survives");
@@ -1408,10 +1331,23 @@ test("keys: a refused credential write surfaces as an unaccepted save", async ()
 	await flush();
 	const face = h.face();
 	face.edit("keys", JSON.stringify({ [KEY_REF]: "sk-secret" }));
-	await face.save();
+	await settleSave(h, face);
 	assert.equal(h.setCalls.length, 1, "the write was attempted");
 	assert.equal(h.state().failed, true, "a write that did not cross the wire is reported, not swallowed");
 	assert.equal(h.state().dirty, true, "the draft stays for the user");
+});
+
+test("keys: a credential write failure after a section commit is reported as partial", async () => {
+	const h = makeHarness({ snapshot: snapshotWithKey(), setThrows: true });
+	const face = h.face();
+	face.edit("enabled", "true");
+	face.edit("keys", JSON.stringify({ [KEY_REF]: "sk-secret" }));
+	await settleSave(h, face);
+	assert.equal(h.mutations.length, 1, "the section change is committed first");
+	assert.equal(h.state().enabled, true);
+	assert.equal(h.state().failed, true);
+	assert.equal(h.state().dirty, true);
+	assert.match(renderCard(h).plain, /some may already be saved/u);
 });
 
 test("keys: credentials/reference-updated refreshes the badge for watched references only", async () => {
@@ -1462,7 +1398,7 @@ test("keys: removing a key prunes its draft so nothing orphaned is written", asy
 		[KEY_REF],
 	);
 	assert.deepEqual(h.state().keys, {}, "the removed row's draft goes with it");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.setCalls, [], "no credential is written for a removed key");
 });
 
@@ -1471,9 +1407,30 @@ test("keys: an external provider removal refuses a stale credential draft", asyn
 	const { view } = openKeyRow(h, KEY_REF);
 	propsOf(view, "SettingsSecretField", (props) => props.id === `um-ws-key-exa-${KEY_REF}`).onEdit("sk-orphan");
 	h.commit({ ...h.scope.getSnapshot().value, providers: [exaProvider(), parallelProvider(), deepseekProvider()] });
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.setCalls, [], "a removed reference is never written");
 	assert.equal(h.state().failed, true, "the stale draft is reported for the user");
+});
+
+test("keys: invalid, inactive, and unusable credential drafts are refused before any wire write", async () => {
+	const cases = [
+		{ drafts: { [KEY_REF]: "sk-valid", "BAD-REF": "sk-bad" }, message: /not a valid credential reference/u },
+		{ drafts: { UM_WS_UNKNOWN: "sk-orphan" }, message: /not used by the active provider list/u },
+		{ drafts: { [KEY_REF]: "sk bad" }, message: /not a usable API key/u },
+		{ drafts: { [KEY_REF]: 42 }, message: /not a usable API key/u },
+	];
+	for (const { drafts, message } of cases) {
+		const h = makeHarness({ snapshot: snapshotWithKey() });
+		const face = h.face();
+		face.edit("enabled", "true");
+		face.edit("keys", JSON.stringify(drafts));
+		await settleSave(h, face);
+		assert.deepEqual(h.mutations, [], "settings are not written when a credential draft is doomed");
+		assert.deepEqual(h.setCalls, [], "no credential is written either");
+		assert.equal(h.state().failed, true);
+		assert.equal(h.state().dirty, true);
+		assert.match(renderCard(h).plain, message);
+	}
 });
 
 // ---- validation --------------------------------------------------------------
@@ -1488,7 +1445,7 @@ test("validation: an unparseable numeric draft marks the form invalid and blocks
 	assert.equal(h.state().dirty, true, "an unparseable draft is still an edit, so it is never silently dropped");
 	assert.match(view.plain, /Enter a number, or leave blank to use the default\./u, "the field shows its invalid label");
 	assert.equal(saveButton(view).props.disabled, true, "the form refuses to save while a draft is unparseable");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, [], "and nothing crosses the wire");
 });
 
@@ -1506,10 +1463,38 @@ test("validation: a hand-corrupted providers draft is refused, never coerced or 
 		["exa", "parallel", "deepseek"],
 	);
 	assert.equal(h.state().dirty, true);
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, [], "a corrupt draft writes nothing at all");
 	assert.equal(h.state().failed, true, "the refusal is reported, not swallowed");
 	assert.equal(h.state().dirty, true, "the draft stays for the user to correct");
+});
+
+test("validation: wrong structured top-level shapes are refused instead of coerced", async () => {
+	for (const [field, draft] of [
+		["providers", "null"],
+		["cache", "[]"],
+		["keys", "[]"],
+	]) {
+		const h = makeHarness({ snapshot: snapshotWithKey() });
+		h.face().edit(field, draft);
+		await settleSave(h);
+		assert.deepEqual(h.mutations, [], `${field} wrong shape writes no settings`);
+		assert.deepEqual(h.setCalls, [], `${field} wrong shape writes no credentials`);
+		assert.equal(h.state().failed, true, `${field} wrong shape is reported`);
+		assert.equal(h.state().dirty, true, `${field} wrong shape stays staged`);
+		assert.match(renderCard(h).plain, /wrong shape/u);
+	}
+});
+
+test("providers: inert entries are dropped when a staged list is serialized", async () => {
+	const h = makeHarness();
+	h.face().edit("providers", JSON.stringify([exaProvider(), null, parallelProvider(), deepseekProvider()]));
+	await settleSave(h);
+	assert.equal(h.mutations.length, 1);
+	assert.deepEqual(
+		h.mutations[0].ops[0].value.map((provider) => provider.id),
+		["exa", "parallel", "deepseek"],
+	);
 });
 
 test("validation: a read-only deployment disables every control and refuses the save", async () => {
@@ -1522,7 +1507,7 @@ test("validation: a read-only deployment disables every control and refuses the 
 	const { view: details } = openProvider(h);
 	assert.equal(propsOf(details, "Button", (props) => props.children === h.t("addKey")).disabled, true);
 	h.face().edit("enabled", "true");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, [], "a read-only scope never accepts a write");
 });
 
@@ -1534,7 +1519,7 @@ test("validation: the reset control clears a stored override through an unset op
 	assert.equal(field.overridden, true, "the user layer carries this field");
 	assert.equal(propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-concurrency").overridden, false);
 	field.onReset();
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations[0].ops, [{ op: "unset", path: ["defaultProvider"] }]);
 });
 
@@ -1543,7 +1528,7 @@ test("validation: a doomed candidate is refused before the wire with a specific 
 	const face = h.face();
 	const next = [...h.state().providers, { ...h.state().providers[0] }];
 	face.edit("providers", JSON.stringify(next));
-	await face.save();
+	await settleSave(h, face);
 	assert.deepEqual(h.mutations, [], "the Host would reject this candidate, so it never crosses the wire");
 	assert.equal(h.state().failed, true, "the refusal raises the failed flag so discard clears the drafts");
 	assert.equal(h.state().dirty, true, "the draft stays so the user can correct it");
@@ -1553,7 +1538,7 @@ test("validation: a doomed candidate is refused before the wire with a specific 
 test("validation: a ghost default provider is refused with its name", async () => {
 	const h = makeHarness();
 	h.face().edit("defaultProvider", "ghost");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, []);
 	assert.match(renderCard(h).plain, /Default provider "ghost" does not name a configured provider\./u);
 });
@@ -1563,7 +1548,7 @@ test("validation: an out-of-range concurrency is refused before the wire", async
 	// The number spec accepts any finite number; the Host schema rejects 20 with
 	// a raw schemastery message. The card refuses it with copy instead.
 	h.face().edit("concurrency", "20");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, []);
 	assert.match(renderCard(h).plain, /Concurrency must be a whole number from 1 to 8\./u);
 });
@@ -1575,7 +1560,7 @@ test("validation: an out-of-range source timeout is refused before the wire", as
 	// these values", which never names the field or its bounds.
 	const h = makeHarness();
 	h.face().edit("sourceTimeoutSeconds", "5000");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, [], "nothing crossed the wire");
 	assert.match(renderCard(h).plain, /Max wait per source must be a whole number from 10 to 3600\./u);
 });
@@ -1589,7 +1574,7 @@ test("validation: a fractional or too-small source timeout is refused before the
 	]) {
 		const h = makeHarness();
 		h.face().edit("sourceTimeoutSeconds", draft);
-		await h.face().save();
+		await settleSave(h);
 		assert.deepEqual(h.mutations, [], `a ${why} draft must not reach the wire`);
 	}
 });
@@ -1597,7 +1582,7 @@ test("validation: a fractional or too-small source timeout is refused before the
 test("validation: an in-range source timeout is accepted and written", async () => {
 	const h = makeHarness();
 	h.face().edit("sourceTimeoutSeconds", "600");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations[0].ops, [{ op: "set", path: ["sourceTimeoutSeconds"], value: 600 }]);
 });
 
@@ -1605,12 +1590,22 @@ test("validation: discarding a refused save clears the banner and the drafts", a
 	const h = makeHarness();
 	const face = h.face();
 	face.edit("defaultProvider", "ghost");
-	await face.save();
+	await settleSave(h, face);
 	assert.match(renderCard(h).plain, /does not name a configured provider/u);
 	face.discard();
 	assert.doesNotMatch(renderCard(h).plain, /does not name a configured provider/u);
 	assert.equal(h.state().dirty, false);
 	assert.equal(h.state().failed, false);
+});
+
+test("validation: resetting a field clears a stale validation banner", async () => {
+	const h = makeHarness();
+	const face = h.face();
+	face.edit("defaultProvider", "ghost");
+	await settleSave(h, face);
+	assert.match(renderCard(h).plain, /does not name a configured provider/u);
+	face.resetField("defaultProvider");
+	assert.doesNotMatch(renderCard(h).plain, /does not name a configured provider/u);
 });
 
 test("compat: a committed object-shaped providers value renders the fallback and a warning", async () => {
@@ -1622,7 +1617,7 @@ test("compat: a committed object-shaped providers value renders the fallback and
 	// stands (the whole document resolves through the schema), so the card
 	// refuses the doomed save instead of sending it.
 	h.face().edit("enabled", "true");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, []);
 	assert.equal(h.state().failed, true);
 });
@@ -1633,7 +1628,7 @@ test("validation: a corrupt providers draft is refused before any write, with th
 	// write-only handlers (enabled/cache) can never land without it.
 	const h = makeHarness();
 	h.face().edit("providers", "{not json");
-	await h.face().save();
+	await settleSave(h);
 	assert.deepEqual(h.mutations, []);
 	assert.equal(h.state().failed, true);
 	assert.match(renderCard(h).plain, /not valid JSON/u, "the guard explains the refusal");
@@ -1647,7 +1642,7 @@ test("validation: an inert null entry in the committed list does not block unrel
 		snapshot: makeSnapshot({ providers: [exaProvider(), null, parallelProvider(), deepseekProvider()] }),
 	});
 	h.face().edit("enabled", "true");
-	await h.face().save();
+	await settleSave(h);
 	assert.equal(h.mutations.length, 1, "the Host would accept this write, so the card must not refuse it");
 });
 
@@ -1655,7 +1650,7 @@ test("providers: a hand-written provider id with surrounding whitespace is trimm
 	const h = makeHarness();
 	const next = [exaProvider({ id: " exa " }), parallelProvider(), deepseekProvider()];
 	h.face().edit("providers", JSON.stringify(next));
-	await h.face().save();
+	await settleSave(h);
 	assert.equal(h.mutations[0].ops[0].value[0].id, "exa");
 });
 
@@ -1688,7 +1683,7 @@ test("render: the page view hands SettingsForm its labels, its state, and the sa
 	assert.equal(form.labels.saving, "Saving…");
 	assert.equal(
 		form.labels.saveFailed,
-		"The deployment did not accept these values; they were left for you to correct.",
+		"The deployment did not accept every change; some may already be saved. The rest were left for you to correct.",
 	);
 	assert.equal(form.labels.readOnly, "This deployment stores settings read-only.");
 	assert.equal(form.labels.unavailable, "This plugin is not loaded, so it cannot be configured right now.");

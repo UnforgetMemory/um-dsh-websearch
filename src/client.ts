@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
 		/**
 		 * Browser half of `um-dsh-websearch`: one `plugins.row.config` card over the
 		 * settings namespace the Host loader entry owns, built on the official
-		 * `SettingsForm` / `SettingsFormModel` primitives (ADR-0006 D3).
+		 * `SettingsForm` primitives (ADR-0006 D3).
 		 *
 		 * The Host half owns the schema. Its volatile surface is `enabled`,
 		 * `defaultProvider`, `concurrency`, `cache`, and the whole `providers` array;
@@ -66,10 +66,12 @@ window.__ModuleLoader__.load({
 		const MAX_CACHE_TTL_SECONDS = 86400;
 		/** Credential-reference grammar the credentials domain accepts. */
 		const KEY_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+		/** Printable ASCII credential values accepted by the credentials seam. */
+		const KEY_VALUE_PATTERN = /^[\x21-\x7E]+$/u;
 		/**
 		 * The fields this card stages. `defaultProvider` and `concurrency` are section
-		 * scalars (field specs); the rest are write-only controls whose value is not a
-		 * scalar path the form model can address.
+		 * scalars (field specs); `sourceTimeoutSeconds` joins them, while the rest are
+		 * write-only controls whose value is not a scalar path the form model can address.
 		 */
 		const F: Readonly<Record<string, string>> = Object.freeze({
 			defaultProvider: "defaultProvider",
@@ -267,8 +269,8 @@ window.__ModuleLoader__.load({
 			save: ["Save", "保存"],
 			saving: ["Saving…", "保存中…"],
 			saveFailed: [
-				"The deployment did not accept these values; they were left for you to correct.",
-				"本部署没有接受这些值，已保留供你修改。",
+				"The deployment did not accept every change; some may already be saved. The rest were left for you to correct.",
+				"本部署没有接受全部更改，部分可能已保存；其余已保留供你修改。",
 			],
 			incompatibleProviders: [
 				"The stored provider list is an object, not an array — it may come from an older format or another plugin. Saving overwrites it with a valid list.",
@@ -277,6 +279,10 @@ window.__ModuleLoader__.load({
 			corruptDraft: [
 				"A staged value is not valid JSON — correct it or discard the changes.",
 				"暂存的值不是合法 JSON——请修正后重试，或放弃更改。",
+			],
+			invalidStructuredDraft: [
+				"A staged structured value has the wrong shape — correct it or discard the changes.",
+				"暂存的结构化值形状不正确——请修正后重试，或放弃更改。",
 			],
 			corruptParam: [
 				"Provider parameter {name} has an invalid value for its stored type.",
@@ -295,6 +301,14 @@ window.__ModuleLoader__.load({
 			duplicateKeyRef: [
 				'Provider "{id}" repeats the key reference "{ref}".',
 				"数据源「{id}」重复使用了密钥引用「{ref}」。",
+			],
+			inactiveKeyRef: [
+				'Credential reference "{ref}" is not used by the active provider list.',
+				"凭据引用「{ref}」不在当前数据源列表中。",
+			],
+			invalidKeyValue: [
+				'The value for credential reference "{ref}" is not a usable API key.',
+				"凭据引用「{ref}」的值不是可用的 API 密钥。",
 			],
 			invalidConcurrency: ["Concurrency must be a whole number from 1 to 8.", "并发数必须是 1–8 的整数。"],
 			invalidSourceTimeout: [
@@ -363,23 +377,25 @@ window.__ModuleLoader__.load({
 		 * own references unknown — the others still publish their answers.
 		 */
 		async function describeCredentials(credentials: ClientAny, refs: ClientAny) {
-			const batches = [];
-			for (let index = 0; index < refs.length; index += DESCRIBE_BATCH_SIZE) {
-				batches.push(refs.slice(index, index + DESCRIBE_BATCH_SIZE));
+			const unique: string[] = Array.from(new Set(refs));
+			const batches: string[][] = [];
+			for (let index = 0; index < unique.length; index += DESCRIBE_BATCH_SIZE) {
+				batches.push(unique.slice(index, index + DESCRIBE_BATCH_SIZE));
 			}
-			const settled = await Promise.all(
-				batches.map(async (batch: ClientAny) => {
+			const merged = Object.create(null);
+			let cursor = 0;
+			const worker = async () => {
+				while (cursor < batches.length) {
+					const batch = batches[cursor++];
 					try {
 						const response = await credentials.describe(batch);
-						return response?.ok === true && response.value != null ? response.value : undefined;
+						if (response?.ok === true && response.value != null) Object.assign(merged, response.value);
 					} catch {
-						// this batch stays unknown; the remaining batches still publish
-						return undefined;
+						// This batch stays unknown; the remaining batches still publish.
 					}
-				}),
-			);
-			const merged = Object.create(null);
-			for (const value of settled) if (value !== undefined) Object.assign(merged, value);
+				}
+			};
+			await Promise.all(Array.from({ length: Math.min(4, batches.length) }, () => worker()));
 			return merged;
 		}
 		/** The provider's display name: the Host's own name, falling back to its id. */
@@ -417,7 +433,7 @@ window.__ModuleLoader__.load({
 		/**
 		 * The text one provider `params` value shows in its control. Scalars print
 		 * as-is (so `true` reads as `true`, not `[object Object]`), and structure
-		 * prints as JSON so it round-trips through {@link paramValue}.
+		 * prints as JSON so it round-trips through {@link parseParamValue}.
 		 */
 		function paramDraft(value: ClientAny) {
 			if (value === undefined || value === null) return "";
@@ -477,7 +493,7 @@ window.__ModuleLoader__.load({
 		function nextKeyRef(base: ClientAny, keys: ClientAny) {
 			const taken = new Set((Array.isArray(keys) ? keys : []).map((key: ClientAny) => String(key?.ref ?? "")));
 			if (!taken.has(base)) return base;
-			let suffix = taken.size;
+			let suffix = 1;
 			while (taken.has(`${base}_${suffix}`)) suffix += 1;
 			return `${base}_${suffix}`;
 		}
@@ -487,31 +503,33 @@ window.__ModuleLoader__.load({
 		 * is what coerces them.
 		 */
 		function cloneProviders(list: ClientAny) {
-			return (Array.isArray(list) ? list : []).map((provider: ClientAny) => ({
-				id: String(provider?.id ?? ""),
-				name: String(provider?.name ?? ""),
-				enabled: provider?.enabled !== false,
-				// Mirrors the Host projection exactly (`entry.primaryTier === "paid" ? "paid" : "free"`,
-				// lib/index.js projectProvider) and the schema default ("free"). The inverse test let a
-				// stored non-"free"/non-"paid" value render as "paid" here while the Host served it as
-				// free — one save from this card then made the flip permanent.
-				primaryTier: provider?.primaryTier === "paid" ? "paid" : "free",
-				paid: { enabled: provider?.paid?.enabled === true, baseURL: String(provider?.paid?.baseURL ?? "") },
-				free: { enabled: provider?.free?.enabled === true, baseURL: String(provider?.free?.baseURL ?? "") },
-				keys: (Array.isArray(provider?.keys) ? provider.keys : []).map((key: ClientAny) => ({
-					ref: String(key?.ref ?? ""),
-					enabled: key?.enabled !== false,
-					allowFreeToPaid: key?.allowFreeToPaid === true,
-					allowPaidToFree: key?.allowPaidToFree === true,
-				})),
-				keysStrategy: provider?.keysStrategy === "random" ? "random" : "ordered",
-				numResults: provider?.numResults !== undefined ? provider.numResults : DEFAULT_NUM_RESULTS,
-				params: provider?.params != null && typeof provider.params === "object" ? { ...provider.params } : {},
-				paramsInvalid:
-					provider?.paramsInvalid != null && typeof provider.paramsInvalid === "object"
-						? { ...provider.paramsInvalid }
-						: {},
-			}));
+			return (Array.isArray(list) ? list : [])
+				.filter((provider: ClientAny) => provider != null && typeof provider === "object" && !Array.isArray(provider))
+				.map((provider: ClientAny) => ({
+					id: String(provider?.id ?? ""),
+					name: String(provider?.name ?? ""),
+					enabled: provider?.enabled !== false,
+					// Mirrors the Host projection exactly (`entry.primaryTier === "paid" ? "paid" : "free"`,
+					// lib/index.js projectProvider) and the schema default ("free"). The inverse test let a
+					// stored non-"free"/non-"paid" value render as "paid" here while the Host served it as
+					// free — one save from this card then made the flip permanent.
+					primaryTier: provider?.primaryTier === "paid" ? "paid" : "free",
+					paid: { enabled: provider?.paid?.enabled === true, baseURL: String(provider?.paid?.baseURL ?? "") },
+					free: { enabled: provider?.free?.enabled === true, baseURL: String(provider?.free?.baseURL ?? "") },
+					keys: (Array.isArray(provider?.keys) ? provider.keys : []).map((key: ClientAny) => ({
+						ref: String(key?.ref ?? ""),
+						enabled: key?.enabled !== false,
+						allowFreeToPaid: key?.allowFreeToPaid === true,
+						allowPaidToFree: key?.allowPaidToFree === true,
+					})),
+					keysStrategy: provider?.keysStrategy === "random" ? "random" : "ordered",
+					numResults: provider?.numResults !== undefined ? provider.numResults : DEFAULT_NUM_RESULTS,
+					params: provider?.params != null && typeof provider.params === "object" ? { ...provider.params } : {},
+					paramsInvalid:
+						provider?.paramsInvalid != null && typeof provider.paramsInvalid === "object"
+							? { ...provider.paramsInvalid }
+							: {},
+				}));
 		}
 		/**
 		 * Coerce the staged provider list into the array one `providers` path op
@@ -536,6 +554,22 @@ window.__ModuleLoader__.load({
 				enabled: cache?.enabled === true,
 				ttlSeconds: clampInt(cache?.ttlSeconds, 1, 86400, DEFAULT_CACHE_TTL_SECONDS),
 			};
+		}
+		function parseBooleanDraft(text: string): { kind: "set"; value: boolean } | undefined {
+			const trimmed = text.trim();
+			if (trimmed === "true") return { kind: "set", value: true };
+			if (trimmed === "false") return { kind: "set", value: false };
+			return undefined;
+		}
+		function parseProvidersDraft(text: string): { kind: "set"; value: ClientAny } | undefined {
+			const parsed = tryParse(text);
+			if (!Array.isArray(parsed)) return undefined;
+			return { kind: "set", value: serializeProviders(parsed) };
+		}
+		function parseCacheDraft(text: string): { kind: "set"; value: ClientAny } | undefined {
+			const parsed = tryParse(text);
+			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+			return { kind: "set", value: serializeCache(parsed) };
 		}
 		/**
 		 * The client-side mirror of the Host's cross-field invariants (lib/index.js
@@ -616,6 +650,306 @@ window.__ModuleLoader__.load({
 			return Object.keys(drafts).length === 0 ? "" : JSON.stringify(drafts);
 		}
 		//#endregion
+		//#region lib/types/client/card-form-model.js
+		/**
+		 * The small form contract this card needs from the Host settings scope. It
+		 * intentionally mirrors only the public `SettingsForm` surface: the plugin
+		 * owns the draft ledger so it never reaches into a primitive's private model
+		 * fields when it has to validate a whole-document candidate.
+		 */
+		type CardSection = Record<string, ClientAny>;
+		type CardPathOp =
+			| { op: "set"; path: readonly string[]; value: ClientAny }
+			| { op: "unset"; path: readonly string[] };
+		interface CardScopeSnapshot<T extends CardSection = CardSection> {
+			status: "loading" | "ready" | "unavailable";
+			value: T | undefined;
+			base: ClientAny;
+			user: ClientAny;
+			writable: boolean;
+			revision: number | undefined;
+		}
+		interface CardScope<T extends CardSection = CardSection> {
+			getSnapshot: () => CardScopeSnapshot<T>;
+			subscribe: (listener: () => void) => () => void;
+			mutate: (ops: readonly CardPathOp[], expectedRevision?: number) => Promise<boolean>;
+		}
+		interface CardSnapshotStore<S> {
+			getSnapshot: () => S;
+			subscribe: (listener: () => void) => () => void;
+			set: (next: S) => void;
+		}
+		interface CardFieldWrite {
+			kind: "set" | "clear";
+			value?: ClientAny;
+		}
+		interface CardFieldSpec {
+			field: string;
+			format: (value: ClientAny) => string;
+			parse: (text: string) => CardFieldWrite | undefined;
+		}
+		interface CardSecretSpec {
+			field: string;
+			write: (text: string) => Promise<boolean>;
+		}
+		interface CardStructuredSpec {
+			field: string;
+			parse: (text: string) => { kind: "set"; value: ClientAny } | undefined;
+		}
+		interface CardFieldState {
+			text: string;
+			overridden: boolean;
+			invalid: boolean;
+		}
+		interface CardFormShell {
+			available: boolean;
+			writable: boolean;
+			dirty: boolean;
+			invalid: boolean;
+			saving: boolean;
+			failed: boolean;
+		}
+		interface CardFormActions {
+			edit: (field: string, text: string) => void;
+			resetField: (field: string) => void;
+			save: () => void;
+			discard: () => void;
+		}
+		interface CardStagedEdit {
+			text: string;
+			clear: boolean;
+		}
+		interface CardValidationProblem {
+			key: string;
+			params?: Record<string, string>;
+		}
+		interface CardPlannedWrite {
+			field: string;
+			op?: CardPathOp;
+			run?: () => Promise<boolean>;
+		}
+
+		function createCardSnapshotStore<S>(initial: S): CardSnapshotStore<S> {
+			let snapshot = initial;
+			const listeners = new Set<() => void>();
+			return {
+				getSnapshot: () => snapshot,
+				subscribe(listener: () => void) {
+					listeners.add(listener);
+					return () => listeners.delete(listener);
+				},
+				set(next: S) {
+					if (next === snapshot) return;
+					snapshot = next;
+					for (const listener of [...listeners]) listener();
+				},
+			};
+		}
+
+		/**
+		 * Plugin-owned adapter for the official settings form contract. `actions()`
+		 * deliberately keeps the public `save(): void` shape while `save()` below
+		 * retains the settled promise for internal sequencing and tests.
+		 */
+		class CardFormModel<T extends CardSection = CardSection> {
+			private readonly specs: Map<string, CardFieldSpec>;
+			private readonly secretSpecs: Map<string, CardSecretSpec>;
+			private readonly structuredSpecs: Map<string, CardStructuredSpec>;
+			private readonly staged = new Map<string, CardStagedEdit>();
+			private readonly listeners = new Set<() => void>();
+			private baseline: CardScopeSnapshot<T> | undefined;
+			private readonly unsubscribe: () => void;
+			private saving = false;
+			private failed = false;
+
+			constructor(
+				private readonly scope: CardScope<T>,
+				specs: CardFieldSpec[],
+				secrets: CardSecretSpec[] = [],
+				structured: CardStructuredSpec[] = [],
+			) {
+				this.specs = new Map(specs.map((spec) => [spec.field, spec]));
+				this.secretSpecs = new Map(secrets.map((spec) => [spec.field, spec]));
+				this.structuredSpecs = new Map(structured.map((spec) => [spec.field, spec]));
+				this.unsubscribe = scope.subscribe(() => this.publish());
+			}
+
+			bind<S>(project: () => S): CardSnapshotStore<S> {
+				const store = createCardSnapshotStore(project());
+				this.listeners.add(() => store.set(project()));
+				return store;
+			}
+
+			shell(): CardFormShell {
+				const snapshot = this.scope.getSnapshot();
+				const writes = this.plannedWrites();
+				return {
+					available: snapshot.status === "ready",
+					writable: snapshot.writable,
+					dirty: writes.length > 0,
+					invalid: writes.some((item) => item.run === undefined && item.op === undefined),
+					saving: this.saving,
+					failed: this.failed,
+				};
+			}
+
+			field(field: string): CardFieldState {
+				const staged = this.staged.get(field);
+				if (this.secretSpecs.has(field)) return { text: staged?.text ?? "", overridden: false, invalid: false };
+				const structured = this.structuredSpecs.get(field);
+				if (structured !== undefined) return { text: staged?.text ?? "", overridden: false, invalid: false };
+				const spec = this.spec(field);
+				if (staged === undefined)
+					return {
+						text: spec.format(this.sectionValue(field)),
+						overridden: this.stored(field),
+						invalid: false,
+					};
+				const write = staged.clear ? { kind: "clear" as const } : spec.parse(staged.text);
+				return {
+					text: staged.text,
+					overridden: write?.kind === "set",
+					invalid: write === undefined,
+				};
+			}
+
+			actions(): CardFormActions {
+				return {
+					edit: (field, text) => this.stage(field, { text, clear: false }),
+					resetField: (field) =>
+						this.stage(field, { text: this.spec(field).format(this.baseValue(field)), clear: true }),
+					// `SettingsFormActions.save` is intentionally void. The adapter owns the
+					// asynchronous operation and publishes its result through the snapshot.
+					save: () => {
+						void this.save();
+					},
+					discard: () => {
+						if (this.saving) return;
+						if (this.staged.size === 0 && !this.failed) return;
+						this.staged.clear();
+						this.baseline = undefined;
+						this.failed = false;
+						this.publish();
+					},
+				};
+			}
+
+			/**
+			 * Save every staged edit. The public action intentionally discards this
+			 * promise, but the controller can still use the same operation internally.
+			 */
+			async save(): Promise<void> {
+				const writes = this.plannedWrites();
+				if (
+					!writes.length ||
+					this.saving ||
+					!this.scope.getSnapshot().writable ||
+					writes.some((item) => item.run === undefined && item.op === undefined)
+				)
+					return;
+				this.saving = true;
+				this.failed = false;
+				this.publish();
+				try {
+					const ops = writes.flatMap((item) => (item.op === undefined ? [] : [item.op]));
+					let landed = !ops.length || (await this.scope.mutate(ops, this.baseline?.revision));
+					if (!landed) {
+						this.failed = true;
+						return;
+					}
+					for (const item of writes) if (item.run) landed = (await item.run()) && landed;
+					if (landed) {
+						this.staged.clear();
+						this.baseline = undefined;
+					}
+					this.failed = !landed;
+				} catch {
+					this.failed = true;
+				} finally {
+					this.saving = false;
+					this.publish();
+				}
+			}
+
+			/** Mark a locally refused save as failed while keeping every draft. */
+			markFailed(): void {
+				this.failed = true;
+				this.publish();
+			}
+
+			isSaving(): boolean {
+				return this.saving;
+			}
+
+			/** Every staged edit resolved into either one path op or one external write. */
+			plannedWrites(): CardPlannedWrite[] {
+				const writes: CardPlannedWrite[] = [];
+				for (const [field, staged] of this.staged) {
+					const secret = this.secretSpecs.get(field);
+					if (secret !== undefined) {
+						const value = staged.text.trim();
+						if (value !== "") writes.push({ field, run: () => secret.write(value) });
+						continue;
+					}
+					const structured = this.structuredSpecs.get(field);
+					if (structured !== undefined) {
+						if (staged.text.trim() === "") continue;
+						const write = structured.parse(staged.text);
+						if (write === undefined) writes.push({ field });
+						else writes.push({ field, op: { op: "set", path: [field], value: write.value } });
+						continue;
+					}
+					const spec = this.spec(field);
+					if (staged.clear) {
+						if (this.stored(field)) writes.push({ field, op: { op: "unset", path: [field] } });
+						continue;
+					}
+					if (staged.text === spec.format(this.sectionValue(field))) continue;
+					const write = spec.parse(staged.text);
+					if (write === undefined) writes.push({ field });
+					else if (write.kind === "clear") writes.push({ field, op: { op: "unset", path: [field] } });
+					else writes.push({ field, op: { op: "set", path: [field], value: write.value } });
+				}
+				return writes;
+			}
+
+			dispose(): void {
+				this.unsubscribe();
+				this.listeners.clear();
+			}
+
+			private stage(field: string, edit: CardStagedEdit): void {
+				if (this.saving) return;
+				this.baseline ??= this.scope.getSnapshot();
+				this.staged.set(field, edit);
+				this.failed = false;
+				this.publish();
+			}
+
+			private spec(field: string): CardFieldSpec {
+				const spec = this.specs.get(field);
+				if (spec === undefined) throw new Error(`plugin card has no field ${field}`);
+				return spec;
+			}
+
+			private sectionValue(field: string): ClientAny {
+				return this.scope.getSnapshot().value?.[field];
+			}
+
+			private baseValue(field: string): ClientAny {
+				return (this.scope.getSnapshot().base as CardSection | undefined)?.[field];
+			}
+
+			private stored(field: string): boolean {
+				const user = this.scope.getSnapshot().user;
+				return user !== undefined && user !== null && Object.hasOwn(user, field);
+			}
+
+			private publish(): void {
+				for (const listener of this.listeners) listener();
+			}
+		}
+		//#endregion
 		//#region lib/types/client/controller.js
 		/**
 		 * Bridges the `um-web-search` settings form and the credentials domain onto
@@ -629,10 +963,10 @@ window.__ModuleLoader__.load({
 		 * through `remote.credentials` rather than the settings document.
 		 */
 		var UmWebSearchCardController = class {
-			scope;
+			scope: CardScope;
 			ctx;
-			form;
-			store;
+			form: CardFormModel;
+			store: CardSnapshotStore<ClientAny>;
 			/** Whether each watched reference currently holds a value. */
 			credentials = Object.create(null);
 			/** The reference set the credential answers describe; guards re-reads. */
@@ -645,30 +979,27 @@ window.__ModuleLoader__.load({
 			 * and by discard. The card renders it as a warning tag so a doomed save
 			 * is explained instead of surfacing as a bare failed save.
 			 */
-			validation = undefined;
+			validation: CardValidationProblem | undefined = undefined;
 			/**
 			 * @param scope - the shared configuration form for the entry the Host serves.
 			 * @param ctx - the page plugin's context, whose `remote.credentials` namespace
 			 * answers for the references the provider list names.
 			 */
-			constructor(scope: ClientAny, ctx: ClientAny) {
+			constructor(scope: CardScope, ctx: ClientAny) {
 				this.scope = scope;
 				this.ctx = ctx;
-				this.form = new P.SettingsFormModel(
+				this.form = new CardFormModel(
 					scope,
 					[
 						P.settingsTextField(F.defaultProvider),
 						P.settingsNumberField(F.concurrency),
 						P.settingsNumberField(F.sourceTimeoutSeconds),
 					],
+					[{ field: F.keys, write: (text: ClientAny) => this.writeCredentials(readStaged(text, {})) }],
 					[
-						{ field: F.enabled, write: (text: ClientAny) => this.writeSection(F.enabled, text === "true") },
-						{ field: F.cache, write: (text: ClientAny) => this.writeStructured(F.cache, text, serializeCache) },
-						{
-							field: F.providers,
-							write: (text: ClientAny) => this.writeStructured(F.providers, text, serializeProviders),
-						},
-						{ field: F.keys, write: (text: ClientAny) => this.writeCredentials(readStaged(text, {})) },
+						{ field: F.enabled, parse: parseBooleanDraft },
+						{ field: F.cache, parse: parseCacheDraft },
+						{ field: F.providers, parse: parseProvidersDraft },
 					],
 				);
 				this.store = this.form.bind(() => this.projection());
@@ -713,14 +1044,20 @@ window.__ModuleLoader__.load({
 				const actions = this.form.actions();
 				return {
 					hooks: { umWebSearchCard: this.store },
-					edit: (...args: ClientAny[]) => {
+					edit: (field: string, text: string) => {
+						if (this.form.isSaving()) return;
 						// A stale banner describes data the user is already changing.
 						this.validation = undefined;
-						return actions.edit(...args);
+						return actions.edit(field, text);
 					},
-					resetField: actions.resetField,
+					resetField: (field: string) => {
+						if (this.form.isSaving()) return;
+						this.validation = undefined;
+						return actions.resetField(field);
+					},
 					save: () => this.saveGuarded(actions),
 					discard: () => {
+						if (this.form.isSaving()) return;
 						this.validation = undefined;
 						actions.discard();
 					},
@@ -728,14 +1065,13 @@ window.__ModuleLoader__.load({
 			}
 			/**
 			 * The section document this save would produce: the committed value with
-			 * every planned op applied, then the staged write-only values coerced the
-			 * way their write handlers coerce them. Returns undefined when a staged
-			 * structured draft is corrupt JSON — the save is refused as a whole (see
-			 * `saveGuarded`), never partially.
+			 * every planned section op applied. Malformed structured drafts are rejected
+			 * by `structuredProblem()` before this projection; credential literals stay
+			 * outside the settings document and are validated separately.
 			 */
 			candidateSection() {
 				const candidate = { ...this.scope.getSnapshot().value };
-				for (const item of this.form.plan()) {
+				for (const item of this.form.plannedWrites()) {
 					if (item.op === undefined) continue;
 					if (item.op.op === "unset") delete candidate[item.op.path[0]];
 					else candidate[item.op.path[0]] = item.op.value;
@@ -743,7 +1079,6 @@ window.__ModuleLoader__.load({
 				const providersText = this.form.field(F.providers).text;
 				if (providersText.trim() !== "") {
 					const parsed = tryParse(providersText);
-					if (parsed === undefined) return undefined;
 					if (Array.isArray(parsed)) {
 						for (const provider of parsed) {
 							if (provider == null || typeof provider !== "object") continue;
@@ -756,38 +1091,80 @@ window.__ModuleLoader__.load({
 							}
 						}
 					}
-					candidate.providers = serializeProviders(parsed);
+				}
+				return candidate;
+			}
+			/** Refuse malformed JSON or wrong top-level shapes before the form model plans ops. */
+			structuredProblem(): CardValidationProblem | undefined {
+				const providersText = this.form.field(F.providers).text;
+				if (providersText.trim() !== "") {
+					const parsed = tryParse(providersText);
+					if (parsed === undefined) return { key: "corruptDraft" };
+					if (!Array.isArray(parsed)) return { key: "invalidStructuredDraft" };
 				}
 				const cacheText = this.form.field(F.cache).text;
 				if (cacheText.trim() !== "") {
 					const parsed = tryParse(cacheText);
-					if (parsed === undefined) return undefined;
-					candidate.cache = serializeCache(parsed);
+					if (parsed === undefined) return { key: "corruptDraft" };
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+						return { key: "invalidStructuredDraft" };
 				}
-				const enabledText = this.form.field(F.enabled).text;
-				if (enabledText.trim() !== "") candidate.enabled = enabledText === "true";
-				return candidate;
+				const keysText = this.form.field(F.keys).text;
+				if (keysText.trim() !== "") {
+					const parsed = tryParse(keysText);
+					if (parsed === undefined) return { key: "corruptDraft" };
+					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+						return { key: "invalidStructuredDraft" };
+				}
+				return undefined;
+			}
+			/** Validate every staged credential draft before any settings mutation is sent. */
+			credentialDraftsProblem(candidate: ClientAny): CardValidationProblem | undefined {
+				const keysText = this.form.field(F.keys).text;
+				if (keysText.trim() === "") return undefined;
+				const drafts = tryParse(keysText);
+				if (drafts === null || typeof drafts !== "object" || Array.isArray(drafts))
+					return { key: "invalidStructuredDraft" };
+				const activeRefs = new Set(keyRefsOf(Array.isArray(candidate.providers) ? candidate.providers : []));
+				for (const [rawRef, value] of Object.entries(drafts)) {
+					const ref = rawRef.trim();
+					if (typeof value !== "string") return { key: "invalidKeyValue", params: { ref } };
+					const literal = value.trim();
+					if (literal === "") continue;
+					if (!KEY_REF_PATTERN.test(ref)) return { key: "invalidKeyRef", params: { ref } };
+					if (!activeRefs.has(ref)) return { key: "inactiveKeyRef", params: { ref } };
+					if (!KEY_VALUE_PATTERN.test(literal)) return { key: "invalidKeyValue", params: { ref } };
+				}
+				return undefined;
 			}
 			/**
-			 * Validate the document this save would produce, and refuse it before
-			 * anything crosses the wire when it would be rejected: the form model
-			 * writes the section scalars BEFORE the write-only handlers run, so a
-			 * candidate the Host rejects halfway would land its scalars — and the
-			 * earlier write-only handlers — while only the offending one is refused:
-			 * a partial write. A refused save raises the model's failed flag (so
-			 * discard clears the drafts) and shows the specific problem.
+			 * Validate the complete candidate before any wire write. CardFormModel sends
+			 * all section operations in one revision-fenced mutation; credential writes
+			 * are a separate external boundary and can fail independently, in which case
+			 * the adapter keeps the drafts and marks the save failed.
 			 */
-			saveGuarded(actions: ClientAny): ClientAny {
+			saveGuarded(actions: CardFormActions): void {
+				const structuredProblem = this.structuredProblem();
+				if (structuredProblem !== undefined) {
+					this.validation = structuredProblem;
+					this.form.markFailed();
+					return;
+				}
 				const candidate = this.candidateSection();
-				this.validation =
+				const candidateProblem =
 					candidate === undefined
 						? { key: "corruptDraft" }
 						: candidate.__invalidParams !== undefined
 							? { key: "corruptParam", params: { name: candidate.__invalidParams } }
 							: validateCandidate(candidate);
+				this.validation =
+					candidateProblem !== undefined
+						? candidateProblem
+						: candidate !== undefined
+							? this.credentialDraftsProblem(candidate)
+							: undefined;
 				if (this.validation !== undefined) {
-					this.form.failed = true;
-					this.form.publish();
+					this.form.markFailed();
 					return;
 				}
 				return actions.save();
@@ -804,32 +1181,9 @@ window.__ModuleLoader__.load({
 				return keyRefsOf(this.effectiveProviders());
 			}
 			/**
-			 * Write one whole volatile field as a single path op.
-			 * @returns whether the Host accepted the write.
-			 */
-			writeSection(field: ClientAny, value: ClientAny) {
-				return this.scope.mutate([{ op: "set", path: [field], value }], this.scope.getSnapshot().revision);
-			}
-			/**
-			 * Write one structured write-only control (the provider list, the cache).
-			 *
-			 * The settings model has no parse spec for a write-only control, so it
-			 * cannot tell a corrupt draft from a good one and would hand the raw text
-			 * over for coercion — writing an empty list and silently dropping the
-			 * user's whole configuration. The card stages only `JSON.stringify` of a
-			 * value it holds, so unparseable text means corruption: refuse it, which
-			 * the form reports as a failed save and keeps the draft for correction.
-			 * @returns whether the Host accepted the write.
-			 */
-			writeStructured(field: ClientAny, text: ClientAny, serialize: ClientAny) {
-				const parsed = tryParse(text);
-				if (parsed === undefined) return false;
-				return this.writeSection(field, serialize(parsed));
-			}
-			/**
 			 * Write every staged credential literal, then re-read the badges.
 			 *
-			 * A blank draft never reaches here: the form model drops blank write-only
+			 * A blank draft never reaches here: the card model drops blank write-only
 			 * drafts from its plan, which is what keeps the stored key. A reference the
 			 * credentials domain would refuse is reported as an unaccepted save rather
 			 * than silently skipped.
