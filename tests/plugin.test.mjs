@@ -66,7 +66,14 @@ function makeCtx(creds = {}) {
 /** An umbrella over one fixed config, wired to a mock credential store. */
 function makeUmbrella(config, creds = {}) {
 	const harness = makeCtx(creds);
-	const umbrella = new pkg.UmWebSearchProvider(() => pkg.resolveOptions(harness.ctx, config));
+	const runtimeConfig = config;
+	if (
+		runtimeConfig != null &&
+		typeof runtimeConfig === "object" &&
+		typeof runtimeConfig.endpointResolver !== "function"
+	)
+		runtimeConfig.endpointResolver = testEndpointResolver;
+	const umbrella = new pkg.UmWebSearchProvider(() => pkg.resolveOptions(harness.ctx, runtimeConfig), testTransport);
 	return { ...harness, umbrella };
 }
 /**
@@ -90,9 +97,13 @@ const withFetch = async (mock, run) => {
 		globalThis.fetch = original;
 	}
 };
+const testTransport = (url, init) => globalThis.fetch(url, init);
 const jsonOk = (body) => ({ ok: true, status: 200, json: async () => body });
 const jsonReject = (status, message) => ({ ok: false, status, json: async () => ({ error: { message } }) });
 const mcpResponse = (text) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => text });
+// Search tests replace global fetch, so use a deterministic public answer for
+// transport preflight instead of touching the real DNS resolver.
+const testEndpointResolver = async () => ["93.184.216.34"];
 /** Parallel REST success payload. */
 const parallelResults = (urls) =>
 	jsonOk({ results: urls.map((url, i) => ({ url, title: `P${i}`, excerpts: [`snippet ${i}`] })) });
@@ -372,6 +383,18 @@ test("config: defaultProvider whitespace follows the client trim contract", () =
 	assert.equal(opts.defaultProvider, "exa");
 });
 
+test("config: provider ids and credential refs use the same trimmed values at validation and runtime", () => {
+	const entry = exaEntry({
+		id: " exa ",
+		keys: [{ ref: ` ${pkg.UM_WS_EXA_API_KEY} `, enabled: true, allowFreeToPaid: false, allowPaidToFree: false }],
+	});
+	assert.doesNotThrow(() => pkg.validateConfig({ providers: [entry], defaultProvider: " exa " }));
+	const opts = pkg.resolveOptions(makeCtx().ctx, { enabled: true, providers: [entry], defaultProvider: " exa " });
+	assert.equal(opts.providers[0].id, "exa");
+	assert.equal(opts.providers[0].keys[0].ref, pkg.UM_WS_EXA_API_KEY);
+	assert.equal(opts.defaultProvider, "exa");
+});
+
 test("ready(): mirrors availability so the 0.3.0 tool gate can hide web_search (ADR-0009 D10)", async () => {
 	// DSH 0.3.0 registers `web_search` only while `ctx.web.searchReady(provider)`
 	// is true, and a provider WITHOUT `ready()` counts as ready — so omitting it
@@ -469,6 +492,27 @@ test("search(): maps sources, dedupes urls, clamps numResults, normalizes baseUR
 	assert.equal(result.sources[0].snippet, "hello world");
 	assert.equal(result.sources[0].publishedAt, "2026-01-02");
 	assert.equal(result.sources[1].snippet, "h1 … h2");
+});
+
+test("search(): paid tiers reject plain HTTP even when the public host is otherwise valid", async () => {
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, providers: [exaEntry({ paid: { enabled: true, baseURL: "http://api.exa.ai" } })] },
+		{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+	);
+	assert.equal(umbrella.available(), false);
+	let fetches = 0;
+	await withFetch(
+		async () => {
+			fetches += 1;
+			throw new Error("paid HTTP must not reach the network");
+		},
+		() =>
+			umbrella.search({ query: "q" }).then(
+				() => null,
+				(error) => error,
+			),
+	);
+	assert.equal(fetches, 0);
 });
 
 test("search(): HTTP error surfaces the Exa body message and marks degradable statuses", async () => {
@@ -1536,15 +1580,89 @@ test("source timeout: an abandoned attempt leaves no timer behind (ADR-0013 D2)"
 	assert.ok(after <= before, `the settled attempt added no timer (before=${before}, after=${after})`);
 });
 
-test("source timeout: the schema default is five minutes and it is clamped to the bounds", () => {
-	assert.equal(pkg.Config.dict.sourceTimeoutSeconds.meta?.default, 300, "defaults to 5 minutes");
+test("source timeout: the schema default stays inside the host web_search budget", () => {
+	assert.ok(pkg.Config.dict.sourceTimeoutSeconds.meta?.default <= 60, "the default fits the host's 60s budget");
 	// Out-of-range values fall back to the documented bounds, never to Infinity.
 	assert.equal(pkg.resolveOptions({}, { providers: [exaEntry()], sourceTimeoutSeconds: 1 }).sourceTimeoutSeconds, 10);
 	assert.equal(
 		pkg.resolveOptions({}, { providers: [exaEntry()], sourceTimeoutSeconds: 99_999 }).sourceTimeoutSeconds,
 		3600,
 	);
-	assert.equal(pkg.resolveOptions({}, { providers: [exaEntry()] }).sourceTimeoutSeconds, 300);
+	assert.equal(
+		pkg.resolveOptions({}, { providers: [exaEntry()] }).sourceTimeoutSeconds,
+		pkg.Config.dict.sourceTimeoutSeconds.meta?.default,
+	);
+});
+
+test("search budget: a hung head source gives the next provider a turn within the total budget", async () => {
+	const config = {
+		enabled: true,
+		defaultProvider: "exa",
+		searchBudgetMs: 120,
+		sourceTimeoutSeconds: 10,
+		providers: [exaEntry(), parallelEntry()],
+	};
+	const { umbrella } = makeUmbrella(config, {
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
+	});
+	umbrella.sourceTimeoutMs = 30;
+	const result = await withFetch(
+		async (url) => {
+			if (String(url).includes("api.exa.ai")) return new Promise(() => {});
+			return parallelResults(["https://budget-fallback.example/"]);
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.sources[0].url, "https://budget-fallback.example/");
+});
+
+test("search budget: total budget has its own error and does not masquerade as source timeout", async () => {
+	const config = { enabled: true, searchBudgetMs: 30, sourceTimeoutSeconds: 10, providers: [exaEntry()] };
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	umbrella.sourceTimeoutMs = 1_000;
+	const error = await withFetch(
+		async () => new Promise(() => {}),
+		() =>
+			umbrella.search({ query: "q" }).then(
+				() => null,
+				(failure) => failure,
+			),
+	);
+	assert.equal(error.code, "WEB_ABORTED");
+	assert.equal(error.budgetExceeded, true);
+});
+
+test("concurrent budget: a late first success still truncates and cancels stragglers", async () => {
+	const config = {
+		enabled: true,
+		concurrency: 2,
+		searchBudgetMs: 300,
+		providers: [exaEntry(), parallelEntry()],
+	};
+	const { umbrella } = makeUmbrella(config, {
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
+	});
+	umbrella.sourceTimeoutMs = 1_000;
+	umbrella.softDeadlineMs = 20;
+	let cancelled = 0;
+	const result = await withFetch(
+		async (url, init) => {
+			if (String(url).includes("api.exa.ai")) {
+				await new Promise((resolve) => setTimeout(resolve, 35));
+				return exaResults([{ url: "https://late-first.example/" }]);
+			}
+			init.signal?.addEventListener("abort", () => {
+				cancelled += 1;
+			});
+			return new Promise(() => {});
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.truncated, true);
+	assert.equal(result.sources[0].url, "https://late-first.example/");
+	assert.ok(cancelled >= 1, "the straggling source was cancelled after the late first success");
 });
 
 test("concurrent: a hung source cannot hold a completed sibling hostage (ADR-0012 D1)", async () => {
@@ -2007,7 +2125,7 @@ test("prime: a call during an in-flight pass schedules exactly one trailing pass
 	assert.equal(umbrella.reprimeRequested, false, "the trailing pass consumed the request");
 });
 
-// ---- feature 2: deepseek official wrapper ------------------------------------
+// ---- feature 2: deepseek Messages adapter ------------------------------------
 
 const DEEPSEEK_ENTRY = () => ({
 	id: "deepseek",
@@ -2022,7 +2140,7 @@ const DEEPSEEK_ENTRY = () => ({
 	params: { model: "deepseek-v4-flash", maxUses: 5 },
 });
 
-test("deepseek: the official wrapper maps web_search_tool_result blocks with citation snippets", async () => {
+test("deepseek: the Messages adapter maps web_search_tool_result blocks with citation snippets", async () => {
 	const config = { enabled: true, providers: [DEEPSEEK_ENTRY()] };
 	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" } });
 	const result = await withFetch(
@@ -2048,11 +2166,8 @@ test("deepseek: the official wrapper maps web_search_tool_result blocks with cit
 });
 
 test("deepseek: the wrapper is told the apiVersion and maxTokens it requires (ADR-0009 D9)", async () => {
-	// DeepSeekSearchProvider.available() demands a positive `maxTokens`, its body
-	// sends `max_tokens: options.maxTokens`, and every call carries
-	// `anthropic-version: options.apiVersion`. Passing neither left the provider
-	// permanently "unavailable" and the request without a version header, so the
-	// official defaults must reach it explicitly.
+	// DeepSeek Messages requests require positive maxTokens and an explicit
+	// anthropic-version header, so the adapter must supply both defaults.
 	const config = { enabled: true, providers: [DEEPSEEK_ENTRY()] };
 	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" } });
 	let headers;
@@ -2098,8 +2213,7 @@ test("deepseek: the wrapper sends max_uses and both api-key headers, falling bac
 		);
 		return { headers, body };
 	};
-	// On 0.4.0 DeepSeekSearchProvider.available() also checks isPositiveInteger(maxUses)
-	// (dsh-web-search-deepseek lib/index.js:112), and api-key auth sends both headers.
+	// The Messages adapter validates maxUses and sends both API-key headers.
 	const base = await wireWithParams({ maxUses: 5 });
 	// `max_uses` lives on the Anthropic server-tool entry (`body.tools[0].max_uses`, :129-132).
 	assert.equal(base.body.tools[0].type, "web_search_20250305");

@@ -12,6 +12,7 @@ const pkgPath = join(root, "package.json");
 // optional target is skipped instead of failing the chain (ADR-0006: the
 // official-primitives card no longer carries an About tab).
 const TARGETS = [
+	{ file: "src/index.ts", needle: /const VERSION = "([^"]+)"/u, prefix: 'const VERSION = "', required: true },
 	{ file: "lib/index.js", needle: /const VERSION = "([^"]+)"/u, prefix: 'const VERSION = "', required: true },
 	{
 		file: "lib/client.js",

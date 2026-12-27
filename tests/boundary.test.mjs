@@ -66,7 +66,14 @@ function makeUmbrella(config, creds = {}) {
 		on: () => {},
 		web: { registerSearchProvider: () => {} },
 	};
-	const umbrella = new pkg.UmWebSearchProvider(() => pkg.resolveOptions(ctx, config));
+	const runtimeConfig = config;
+	if (
+		runtimeConfig != null &&
+		typeof runtimeConfig === "object" &&
+		typeof runtimeConfig.endpointResolver !== "function"
+	)
+		runtimeConfig.endpointResolver = testEndpointResolver;
+	const umbrella = new pkg.UmWebSearchProvider(() => pkg.resolveOptions(ctx, runtimeConfig), testTransport);
 	return { umbrella, creds };
 }
 const withFetch = async (mock, run) => {
@@ -78,6 +85,7 @@ const withFetch = async (mock, run) => {
 		globalThis.fetch = original;
 	}
 };
+const testTransport = (url, init) => globalThis.fetch(url, init);
 const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const reject = (status, message) => ({ ok: false, status, json: async () => ({ error: { message } }) });
 const exaOk = (urls) => ok({ results: urls.map((url) => ({ url })) });
@@ -86,6 +94,9 @@ const mcpOk = (payload) => ({ ok: true, status: 200, headers: { get: () => null 
 const initOk = () => mcpOk('{"jsonrpc":"2.0","id":1,"result":{}}');
 const toolOk = (text) =>
 	mcpOk(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text }] } }));
+// Search tests replace global fetch, so use a deterministic public answer for
+// transport preflight instead of touching the real DNS resolver.
+const testEndpointResolver = async () => ["93.184.216.34"];
 const settle = (promise) =>
 	promise.then(
 		() => null,
@@ -224,7 +235,9 @@ test("boundary: unsafe endpoint schemes and literal private addresses are unavai
 	for (const baseURL of [
 		"file:///tmp/search",
 		"ftp://127.0.0.1/search",
+		"https://localhost./search",
 		"http://127.0.0.1:8080/search",
+		"http://public.example/search",
 		"https://169.254.169.254/latest",
 		"http://[::ffff:127.0.0.1]:8080/search",
 	]) {
@@ -234,6 +247,117 @@ test("boundary: unsafe endpoint schemes and literal private addresses are unavai
 		});
 		assert.equal(umbrella.available(), false, `blocked endpoint: ${baseURL}`);
 	}
+});
+
+test("boundary: DNS policy is injectable and blocks private resolutions without touching the network", async () => {
+	const resolvedHosts = [];
+	const config = {
+		enabled: true,
+		endpointResolver: async (hostname) => {
+			resolvedHosts.push(hostname);
+			return ["10.20.30.40"];
+		},
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example." } })],
+	};
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	const error = await withFetch(
+		async () => {
+			throw new Error("fetch must not run for a private DNS answer");
+		},
+		() => settle(umbrella.search({ query: "q" })),
+	);
+	assert.match(error.message, /private address/u);
+	assert.deepEqual(resolvedHosts, ["public.example"]);
+});
+
+test("boundary: pinned dispatcher reuses one fixed lookup address per origin", async () => {
+	const resolverAddresses = ["93.184.216.34", "93.184.216.35"];
+	let resolverCalls = 0;
+	const dispatchers = [];
+	const config = {
+		enabled: true,
+		endpointResolver: async (hostname) => {
+			assert.equal(hostname, "public.example");
+			return [resolverAddresses[Math.min(resolverCalls++, resolverAddresses.length - 1)]];
+		},
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+	};
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	await withFetch(
+		async (_url, init) => {
+			dispatchers.push(init.dispatcher);
+			return exaOk([]);
+		},
+		async () => {
+			await umbrella.search({ query: "one" });
+			await umbrella.search({ query: "two" });
+		},
+	);
+	assert.equal(resolverCalls, 2, "endpoint preflight runs for each operation");
+	assert.equal(dispatchers.length, 2);
+	assert.equal(dispatchers[0], dispatchers[1], "one Agent is reused for the origin");
+	const optionsSymbol = Object.getOwnPropertySymbols(dispatchers[0]).find((symbol) => symbol.description === "options");
+	assert.ok(optionsSymbol, "undici Agent exposes its connection options for the spy");
+	const lookup = dispatchers[0][optionsSymbol].connect.lookup;
+	await new Promise((resolve, reject) =>
+		lookup("public.example", {}, (error, address, family) => {
+			if (error) return reject(error);
+			assert.equal(address, resolverAddresses[0]);
+			assert.equal(family, 4);
+			resolve();
+		}),
+	);
+	await umbrella.close();
+});
+
+test("boundary: proxied route keeps DSH dispatcher instead of direct pin", async () => {
+	const { installProxyFromEnvironment, proxyRouteFor } = await import("@deepseek-ai/dsh-http-proxy");
+	const disposeProxy = await installProxyFromEnvironment(
+		{ get: (name) => (name === "HTTPS_PROXY" ? { value: "http://proxy.example:3128" } : undefined) },
+		() => {},
+	);
+	try {
+		const route = proxyRouteFor(new URL("https://public.example/search"));
+		assert.equal(route.proxied, true);
+		const { umbrella } = makeUmbrella(
+			{ enabled: true, providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })] },
+			{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+		);
+		let dispatcher;
+		await withFetch(
+			async (_url, init) => {
+				dispatcher = init.dispatcher;
+				return exaOk([]);
+			},
+			() => umbrella.search({ query: "proxied" }),
+		);
+		assert.equal(dispatcher, route.dispatcher, "proxied requests use the official DSH route dispatcher");
+	} finally {
+		await disposeProxy();
+	}
+});
+
+test("boundary: anonymous MCP may use public HTTP when its resolver policy allows it", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "http://public-mcp.example./mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({
+		enabled: true,
+		endpointResolver: async () => ["93.184.216.34"],
+		providers: [entry],
+	});
+	const result = await withFetch(
+		async (url, init) => {
+			assert.equal(String(url), "http://public-mcp.example/mcp");
+			const body = JSON.parse(init.body);
+			return body.method === "initialize" ? initOk() : toolOk("Title: H\nURL: https://http.example/\n");
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.sources[0].url, "https://http.example/");
 });
 
 // ---- sequential-chain boundaries -------------------------------------------
@@ -513,6 +637,33 @@ test("anonymous MCP: a client status never degrades, whatever the response carri
 	assert.ok(error !== null, "the search failed instead of degrading");
 	assert.match(String(error.message), /404/u);
 	assert.equal(parallelTouched, false, "the next provider was never tried");
+});
+
+test("anonymous MCP: tools/call result.isError becomes a degradable WebError", async () => {
+	const freeExa = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const config = { enabled: true, defaultProvider: "exa", providers: [freeExa, parallelEntry()] };
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" } });
+	const result = await withFetch(
+		async (url, init) => {
+			if (String(url).includes("parallel")) return parallelOk(["https://fallback.example/"]);
+			const body = JSON.parse(init.body);
+			if (body.method === "initialize") return initOk();
+			return mcpOk(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: 2,
+					result: { isError: true, content: [{ type: "text", text: "tool failed" }] },
+				}),
+			);
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.sources[0].url, "https://fallback.example/");
 });
 
 test("concurrent: every enabled source participates even with the primary switches off", async () => {
@@ -825,13 +976,14 @@ test("state machine: random strategy with a single key is stable", async () => {
 // the official family as peer + dev only keeps the profile closure empty and
 // every row resolves the installation copy — always the host's own version.
 // These assertions pin that structure so a "fix by version pin" cannot land.
-const HOST_RUNTIME = "0.4.0-alpha.1";
+const DEV_FAMILY = "0.4.0-alpha.2";
+const CURRENT_HOST_RUNTIME = "0.4.0-rc.1";
 // `<0.5.0-0` rather than `<0.5.0`: the host preflight compares with
 // `includePrerelease: true`, so a bare `<0.5.0` upper bound ADMITS `0.5.0-alpha.1`
 // — an unaudited next-family prerelease would load as compatible. The `-0`
 // sentinel excludes the whole 0.5.0 prerelease line while still admitting every
-// 0.4.x stable and prerelease (ADR-0009 D11, ADR-0014 D1).
-const HOST_FAMILY_WINDOW = ">=0.4.0-alpha.1 <0.5.0-0";
+// 0.4.x stable and prerelease (ADR-0009 D11, ADR-0015 D1).
+const HOST_FAMILY_WINDOW = ">=0.4.0-alpha.2 <0.5.0-0";
 
 function tupleOf(version) {
 	const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
@@ -860,31 +1012,47 @@ test("manifest: official packages stay out of the runtime dependency closure (AD
 	// `engines.dsh` decides the compatibility preflight alone (peers are ignored
 	// when it is present), so it must pin the single supported 0.4.x family
 	// window and cover the live host runtime.
+	assert.equal(manifest.engines.node, ">=22.19.0");
 	assert.equal(manifest.engines.dsh, HOST_FAMILY_WINDOW);
 	const bounds = /^>=(\S+) <(\S+)$/.exec(manifest.engines.dsh);
 	assert.ok(bounds !== null, `engines.dsh must be a ">=lower <upper" window, got ${manifest.engines.dsh}`);
-	assert.equal(bounds[1], "0.4.0-alpha.1", "lower bound keeps the exact host prerelease suffix (ADR-0014 D1)");
-	assert.equal(bounds[2], "0.5.0-0", "upper bound keeps the -0 sentinel on the next minor (ADR-0014 D1)");
-	const hostTuple = tupleOf(HOST_RUNTIME);
+	assert.equal(bounds[1], "0.4.0-alpha.2", "lower bound keeps the exact host prerelease suffix (ADR-0015 D1)");
+	assert.equal(bounds[2], "0.5.0-0", "upper bound keeps the -0 sentinel on the next minor (ADR-0015 D1)");
+	assert.equal(
+		manifest.scripts?.build,
+		"node scripts/build.mjs",
+		"build script stays on the TypeScript source compiler",
+	);
+	assert.equal(
+		manifest.scripts?.typecheck,
+		"tsc -p tsconfig.json --noEmit",
+		"typecheck script uses the repository tsconfig",
+	);
+	assert.equal(manifest.devDependencies?.typescript, "7.1.2", "TypeScript-first source toolchain is pinned");
+	assert.equal(manifest.devDependencies?.["@deepseek-ai/dsh-http-proxy"], DEV_FAMILY);
+	assert.equal(manifest.dependencies?.undici, "8.12.4");
+	const hostTuple = tupleOf(CURRENT_HOST_RUNTIME);
 	assert.ok(
 		compareTuple(hostTuple, tupleOf(bounds[1])) >= 0 && compareTuple(hostTuple, tupleOf(bounds[2])) < 0,
-		`engines.dsh ${manifest.engines.dsh} must cover the current host runtime ${HOST_RUNTIME}`,
+		`engines.dsh ${manifest.engines.dsh} must cover the current host runtime ${CURRENT_HOST_RUNTIME}`,
 	);
 	for (const [name, range] of Object.entries(manifest.peerDependencies)) {
 		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(range, HOST_FAMILY_WINDOW, `peer ${name}`);
 	}
-	assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], ">=4.2.2-alpha.3 <5");
-	assert.equal(manifest.peerDependencies["@deepseek-ai/schemastery"], ">=3.20.2-alpha.3 <4");
+	assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], ">=4.2.2-alpha.4 <5");
+	assert.equal(manifest.peerDependencies["@deepseek-ai/dsh-http-proxy"], HOST_FAMILY_WINDOW);
+	assert.equal(manifest.peerDependencies["@deepseek-ai/schemastery"], ">=3.20.2-alpha.4 <4");
 	for (const [name, version] of Object.entries(manifest.devDependencies)) {
-		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(version, HOST_RUNTIME, `devDep ${name}`);
+		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(version, DEV_FAMILY, `devDep ${name}`);
 	}
 	const workspace = readFileSync(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8");
 	// dsh-llm must be overridden to the host version (pnpm would otherwise
 	// resolve an older prerelease while dsh-web's peer spec is exact).
-	assert.match(workspace, /["']@deepseek-ai\/dsh-llm["']:\s*0\.4\.0-alpha\.1/u);
-	assert.match(workspace, /["']@deepseek-ai\/cordis["']:\s*4\.2\.2-alpha\.3/u);
-	assert.match(workspace, /["']@deepseek-ai\/schemastery["']:\s*3\.20\.2-alpha\.3/u);
+	assert.match(workspace, /["']@deepseek-ai\/dsh-llm["']:\s*0\.4\.0-alpha\.2/u);
+	assert.match(workspace, /["']@deepseek-ai\/cordis["']:\s*4\.2\.2-alpha\.4/u);
+	assert.match(workspace, /["']@deepseek-ai\/schemastery["']:\s*3\.20\.2-alpha\.4/u);
 	// the family must ride the release-age whitelist or fresh installs fall back
 	assert.match(workspace, /minimumReleaseAgeExclude:/u);
-	assert.match(workspace, /["']@deepseek-ai\/dsh-web@0\.4\.0-alpha\.1["']/u);
+	assert.match(workspace, /["']@deepseek-ai\/dsh-web@0\.4\.0-alpha\.2["']/u);
+	assert.match(workspace, /["']@deepseek-ai\/dsh-http-proxy@0\.4\.0-alpha\.2["']/u);
 });
