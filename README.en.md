@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./Hero.png" width="900" alt="um-dsh-websearch — Exa + Parallel + DeepSeek Official multi-source web search · DeepSeek Harness plugin" />
+<img src="https://raw.githubusercontent.com/UnforgetMemory/um-dsh-websearch/main/Hero.png" width="900" alt="um-dsh-websearch — Exa + Parallel + DeepSeek Official multi-source web search · DeepSeek Harness plugin" />
 
 # 🌊 um-dsh-websearch
 
@@ -119,7 +119,7 @@ The package declares `dsh.bundle`, so `dsh plugin add` appends it to `dsh.profil
 
 Installing takes over the default search backend; uninstalling removes the bundle layer and drops its `searchProvider` override, returning to base's route-aware default (`deepseek-official` on DeepSeek model routes, `deepseek-search-api` on other routes). To pin a different backend, write the `web` row explicitly in the profile's `cordis.patch.yml` (later layers win, and you must **restate every key you want to keep, especially `fetchProvider: http`**) — template: [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml).
 
-> ⚠️ An id-targeted patch **replaces** the targeted row's whole `config` (it is not a deep merge), so a custom override must restate every key it wants to keep. On DSH 0.4.0-alpha.2 the base `web` row's `config` only writes `fetchProvider: http` (`dsh-base/cordis.patch.yml:526-529`; `searchProvider` is still a volatile `WebRuntime.Config` key, simply left unset in base). Omitting `fetchProvider` deletes it silently, and 0.4's `web-deepseek-api` also registers `deepseek-fetch-api` for fetching — multiple fetch providers without an explicit choice then fail `web_fetch` with `WEB_PROVIDER_AMBIGUOUS`.
+> ⚠️ An id-targeted patch **replaces** the targeted row's whole `config` (it is not a deep merge), so a custom override must restate every key it wants to keep. On DSH 0.4.0-alpha.2 the base `web` row defaults to `fetchProvider: http` and leaves `searchProvider` unset; omitting `fetchProvider` deletes it silently, and the 0.4 composition can expose more than one fetch provider — without an explicit choice `web_fetch` fails with `WEB_PROVIDER_AMBIGUOUS`. See [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) for the implementation evidence.
 
 > ⚠️ **Takeover window** — `enabled` ships `false`, so between the takeover and flipping the switch search is unavailable: the `web` row already points at this plugin, and a disabled plugin answers searches with `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`. Enable `enabled` in the settings card right after installing.
 
@@ -258,7 +258,7 @@ pnpm test
 | --- | --- |
 | `tests/plugin.test.mjs` | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek adapter, `UM_WS_` migration, `apply` mounting, waterfall scoping, and real-cordis engine integration |
 | `tests/boundary.test.mjs` | Boundaries and contracts: chain degradation, clamping, endpoint safety, cache eviction, state-machine details, the manifest window, dependency-family versions, and the TypeScript-first toolchain contract |
-| `tests/render.test.mjs` | The browser half (the `src/client.ts` build output `lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
+| `tests/render.test.mjs` | The browser half's build output against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
 | `tests/version.test.mjs` | The dev version chain |
 
 ### 🎬 Visual interaction suite (Playwright)
@@ -377,7 +377,7 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | Support window moves to the 0.4.0-alpha.2 family | `engines.dsh` and every `dsh-*` peer become `>=0.4.0-alpha.2 <0.5.0-0` (the `<0.5.0-0` sentinel blocks `0.5.0-*` prereleases while admitting all of `0.4.x`), with cordis peer `>=4.2.2-alpha.4 <5` and schemastery peer `>=3.20.2-alpha.4 <4`; DSH 0.4.0-alpha.1 and earlier hosts are outside this window, and 0.3.x hosts stay on plugin 0.9.0 |
 | TypeScript-first sources and build | Host `src/index.ts` and Client `src/client.ts` are the maintenance sources; TypeScript 7.1.2 powers `pnpm typecheck` (`tsc -p tsconfig.json --noEmit`) and `pnpm build` (`scripts/build.mjs` → `lib/index.js` / `lib/client.js`). Package `main`/`exports`, the single-file `window.__ModuleLoader__.load` card shape, the `um-web-search` settings namespace, and the `providers[]` shape stay unchanged; rebuild after source edits |
 | Dependency family alignment | devDependencies, `pnpm-workspace.yaml` overrides, and `minimumReleaseAgeExclude` move as one family to `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4`; official packages remain peer/dev-only |
-| Base `web` row and patch semantics | The 0.4.0-alpha.2 base `web` row still writes only `fetchProvider: http` (`dsh-base/cordis.patch.yml:526-529`); this plugin still writes `searchProvider: um-web-search` + `fetchProvider: http`, so install-time takeover is unchanged |
+| Base `web` row and patch semantics | The 0.4.0-alpha.2 base `web` row defaults to `fetchProvider: http` (implementation evidence is kept in ADR-0015); this plugin still writes `searchProvider: um-web-search` + `fetchProvider: http`, so install-time takeover is unchanged |
 | Upgrade path | A peer/dev-only installation needs no uninstall/reinstall: update code/dependencies, run `pnpm install && pnpm build`, then recompose the profile or restart Desktop; the settings namespace and config shape are unchanged, so existing settings stay |
 
 ### 0.3.x → 0.4.0 Desktop adaptation (ADR-0014)

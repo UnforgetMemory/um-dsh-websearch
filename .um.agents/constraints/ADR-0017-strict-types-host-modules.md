@@ -1,6 +1,6 @@
 <!--
 createdAt: 2026-12-27 15:14:27 +08:00 (本地时钟)
-updatedAt: 2026-12-27 17:42:03 +08:00 (本地时钟)
+updatedAt: 2026-12-27 20:30:11 +08:00 (本地时钟)
 -->
 # ADR-0017: 严格 TypeScript、Host 模块边界与 Client 自有表单模型
 
@@ -28,4 +28,13 @@ updatedAt: 2026-12-27 17:42:03 +08:00 (本地时钟)
 - strict 类型错误成为提交门禁，动态边界需要在 adapter/type guard 处显式建模，减少 DSH/Payload 漂移静默通过。
 - Host 改为多文件 ESM 发布，`lib/host/**/*.js` 必须保留在包内；`files: ["lib"]` 已覆盖。
 - Client 源文件仍较大，但不再依赖未公开表单模型；本地 `CardFormModel` 是为单次 revision-fenced mutate、结构化草稿校验和凭据预检而保留的明确边界，后续若引入 bundler 或改回复用官方模型，需要在独立 ADR/PoC 中证明 ModuleLoader 与保存语义不变。
-- 本次重构分支改动尚未提交，主分支基线 `6b655e2` 保持已验证状态。
+- 0.11.0 重构已于 2026-12-27 提交并推送到 `origin/websearch-hardening`（`12d3758`）；后续复审收口改动尚未提交。
+
+## Addendum（2026-12-27 复审后收口）
+
+- 保存跨设置/凭据边界时，settings mutate 成功后立即推进 baseline revision 并移除已提交的 op 字段，仅保留凭据草稿；失败重试不会用旧 revision 重写已提交设置。
+- `remote.credentials.set` 的 `RemoteResult` 必须 `ok === true` 才算成功；凭据草稿在渲染/describe 前 trim，`keys` 顶层非对象草稿渲染为安全空映射并在保存前拒绝。
+- 凭据 describe 采用单 drain + 最新待处理集合覆盖，批并发由全局 4 槽信号量限定；结构化草稿、retry、non-ok、null、churn 均有回归测试。
+- `DraftField` 补齐公开 `SettingsValueField` 的 `overriddenLabel` / `resetLabel` / `onReset` props；本轮改动尚未提交，等待新的 umcommit 确认。
+- `publishFreshLib` 使用固定 backup 路径并在下一次 write build 启动时恢复中断的 backup；恢复失败显式抛出并保留路径。
+- `dev:version` 当前目标为 `src/host/constants.ts` 与 `lib/host/constants.js`（原三处版本常量 / ABOUT_VERSION 镜像退役），验证以 `--check` 为准。

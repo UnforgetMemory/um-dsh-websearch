@@ -1,8 +1,15 @@
+<!--
+createdAt: 2026-08-29 14:55:53 +08:00 (git 首次入库时间)
+updatedAt: 2026-12-27 19:44:55 +08:00 (本地时钟)
+-->
 # ADR-0003: dev 版本管理链路（基版 + 14 位版本码）
 
 - 状态: Accepted
+- Superseded by: ADR-0017（VERSION 目标位置与 ABOUT_VERSION 退役范围；版本码算法和本地历史链路继续有效）
 - 日期: 见 git/文件时间（KV-Cache 约束：不在指令中写死时间）
 - 前置: ADR-0001/0002；硬编码索引「版本化字符串」与「关于 tab 常量」两行
+
+> 历史说明：本文记录旧版三处版本常量的决策；当前 CLI 目标是 `src/host/constants.ts` 与 `lib/host/constants.js`，并提供 `--check` 预检，详见 ADR-0017。
 
 ## 背景
 

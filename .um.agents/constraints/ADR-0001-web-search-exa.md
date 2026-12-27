@@ -1,3 +1,7 @@
+<!--
+createdAt: 2026-08-27 13:53:27 +08:00 (git 首次入库时间)
+updatedAt: 2026-12-27 19:44:55 +08:00 (本地时钟)
+-->
 # ADR-0001: Exa 作为 DSH 内置 web 搜索提供者（um-dsh-websearch）
 
 - 状态: Accepted

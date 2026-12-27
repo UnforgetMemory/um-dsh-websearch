@@ -1,10 +1,11 @@
 <!--
 createdAt: 2026-09-24 09:47:56 +08:00 (本地时钟 Get-Date)
-updatedAt: 2026-12-21 17:12:00 +08:00 (本地时钟 Get-Date)
+updatedAt: 2026-12-27 20:42:27 +08:00 (本地时钟)
 -->
 # ADR-0006: DSH 0.1.7 适配（设置子系统重写 + 官方 primitives 卡片重建）
 
 - 状态: Accepted
+- Superseded by: ADR-0008（D1 runtime dependency closure 改为 peer/dev-only）· ADR-0017（Client 自有表单模型与公开 SettingsForm 边界）；本 ADR 的 DSH 0.1.7 迁移事实继续保留
 - 前置: [ADR-0004](./ADR-0004-multi-source-strategy.md)（providers[] 策略模型）、[ADR-0005](./ADR-0005-playwright-visual-testing.md)（视觉测试）
 - 决策来源: 用户拍板（umpp 决策面板 2026-09-23：q1 目标 0.1.7-alpha.2 / q2 单目标不兼容旧 API 族 /
   q3 改用官方 primitives 的 SettingsForm 重建卡片 / q4 允许新建临时 profile 实机验证，不动 web profile）

@@ -1,12 +1,12 @@
 <!--
 createdAt: 2026-12-24 00:22:11 +08:00 (本地时钟)
- updatedAt: 2026-12-24 10:23:11 +08:00 (本地时钟)
+updatedAt: 2026-12-27 19:44:55 +08:00 (本地时钟)
 -->
 # ADR-0014: DSH 0.4.0-alpha.1 单轨适配（关联服务冒号键 + 0.4.0 依赖族基线）
 
 - 状态: Accepted（2026-12-24，用户 `/um umpp umreview 更新适配最新dsh`）
 - Supersedes: ADR-0009 D1 / D11 的版本窗口与依赖钉值（其余决策继续有效）
-- Superseded by: —
+- Superseded by: ADR-0015（D1/D2/D5 版本窗口、依赖族钉值与 TypeScript 基线；其余 alpha.1 迁移事实继续保留）
 - 前置: [ADR-0008](./ADR-0008-dsh-021-rc2-peer-only-closure.md)（peer/dev-only 闭包）· [ADR-0009](./ADR-0009-dsh-030-performance-visual.md)（0.3 适配与 `-0` 哨兵）
 
 ## Context

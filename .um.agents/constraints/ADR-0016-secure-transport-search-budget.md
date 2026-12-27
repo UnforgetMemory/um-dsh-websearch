@@ -1,6 +1,6 @@
 <!--
 createdAt: 2026-12-27 12:52:24 +08:00 (本地时钟)
-updatedAt: 2026-12-27 17:42:03 +08:00 (本地时钟)
+updatedAt: 2026-12-27 20:20:03 +08:00 (本地时钟)
 -->
 # ADR-0016: 安全传输与搜索预算收口
 
@@ -42,3 +42,9 @@ updatedAt: 2026-12-27 17:42:03 +08:00 (本地时钟)
 - 依赖 HTTP 付费自建端点的配置需要迁移到 HTTPS；代理用户必须维护代理端目标 allowlist。
 - DSH 官方 DeepSeek provider 不再是运行时实现依赖，但请求协议和默认参数保持兼容。
 - `lib/` 仍是生成产物，Host 行为修改从 `src/index.ts` 与 `src/host/**` 进入，Client 行为修改从 `src/client.ts` 进入，并统一通过构建/回归门禁。
+
+## Addendum（2026-12-27 复审后收口）
+
+- MCP Streamable HTTP 在初始化后的请求中携带 `MCP-Protocol-Version`；非 2xx 响应取消/释放未消费的 body；取得 `mcp-session-id` 后，在独立的 1 秒 AbortController 时限内 best-effort `DELETE`，不把清理等待计入搜索成功/超时关键路径。
+- `PinnedTransport.close()` 设置关闭态并保存幂等 close Promise，关闭后的 fallback 不得新建 Agent；被轮换的旧 Agent close Promise 纳入同一生命周期等待。DNS 解析保留全部经过校验的 IPv4/IPv6 地址，Agent lookup 在 `all: true` 时返回完整地址集合并启用 family fallback；代理路线跳过本地 DNS 预检，把目标解析交给受信代理，但保留 URL 与字面量私网策略。
+- 动态配置的 `cache.ttlSeconds` 同样钳制到 1–86400；sequential 与 concurrent 的全部 per-source timeout 都保留 `WEB_ABORTED` 分类与 `timedOut` 标记。

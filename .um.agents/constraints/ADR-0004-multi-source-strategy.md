@@ -1,10 +1,11 @@
 <!--
 createdAt: 2026-09-04 23:43:36 +08:00 (本地时钟 Get-Date)
-updatedAt: 2026-09-05 14:17:48 +08:00 (本地时钟 Get-Date)
+updatedAt: 2026-12-27 20:42:27 +08:00 (本地时钟)
 -->
 # ADR-0004: 多源搜索策略重构（providers[] 配置模型 + paid/free 状态机 + 并发/缓存 + deepseek-official 接入）
 
 - 状态: Accepted
+- Superseded by: ADR-0016（D7 DeepSeek 官方 wrapper/依赖决策改为插件自有 adapter；其余策略状态机与配置模型继续有效）
 - 前置: [ADR-0002](./ADR-0002-dual-backend-strategy.md)（伞 provider、双后端策略链）
 - 决策来源: 用户拍板（umpp 决策面板 2026-09-04：q2 配置模型 B / q3 包装官方 Provider /
   q4 仅 ref / q5 ↑↓ 按钮 / q6 fan-out 合并；q1 全量范围 + UM_WS_ 凭据前缀自定义要求）
@@ -88,7 +89,9 @@ provider 内部：`search()` 按「providers 数组序 × 每 provider 有效源
 `cache.ttlSeconds` 控制；`cache.enabled=false` 关闭；配置变更（onChange）即失效。
 不做磁盘持久化、不做跨进程共享（Non-goal）。
 
-## 决策 D7：deepseek-official = 包装官方 Provider 类（feature 2）
+## 决策 D7（历史）：deepseek-official = 包装官方 Provider 类（feature 2）
+
+> 当前实现已由 ADR-0016 改为插件自有 Anthropic Messages adapter；本节仅保留历史决策与当时的错误分类假设。
 
 新增依赖 `@deepseek-ai/dsh-web-search-deepseek`（与 dsh 家族同 pin 0.1.1-rc.2）。
 官方类 `DeepSeekSearchProvider` 从主入口导出、构造器接受 `resolveOptions` thunk

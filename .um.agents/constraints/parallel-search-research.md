@@ -1,3 +1,7 @@
+<!--
+createdAt: 2026-08-29 14:55:06 +08:00 (git 首次入库时间)
+updatedAt: 2026-12-27 19:44:55 +08:00 (本地时钟)
+-->
 # Parallel Search API 适配调研（um-dsh-websearch）
 
 > 调研日期：见 git 文件时间。本文件只记事实（Fact）与出处；适配决策见后续 ADR。

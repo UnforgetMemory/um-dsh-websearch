@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./Hero.png" width="900" alt="um-dsh-websearch — Exa + Parallel + DeepSeek 官方多源网页搜索 · DeepSeek Harness 插件" />
+<img src="https://raw.githubusercontent.com/UnforgetMemory/um-dsh-websearch/main/Hero.png" width="900" alt="um-dsh-websearch — Exa + Parallel + DeepSeek 官方多源网页搜索 · DeepSeek Harness 插件" />
 
 # 🌊 um-dsh-websearch
 
@@ -119,7 +119,7 @@ dsh plugin --profile web add <本仓库路径>
 
 安装即接管默认搜索；卸载本 bundle 后 `searchProvider` 覆盖随层移除，回到 base 的路由感知默认（DeepSeek 模型路由优先 `deepseek-official`，其他路由优先 `deepseek-search-api`）。部署如需固定其他后端，在 profile 的 `cordis.patch.yml` 显式写 `web` 行即可（后层覆盖前层，**同样要重述想保留的全部键，尤其 `fetchProvider: http`**）——模板见 [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml)。
 
-> ⚠️ 按 id 定向的 patch **整体替换**目标行的 `config`（不是深合并），所以自定义覆盖必须写全想保留的键。DSH 0.4.0-alpha.2 的 base `web` 行 `config` 只预写 `fetchProvider: http`（`dsh-base/cordis.patch.yml:526-529`；`searchProvider` 仍是 `WebRuntime.Config` 的 volatile 键、只是 base 未预填）；漏写 `fetchProvider` 会把它静默删掉，而 0.4 的 `web-deepseek-api` 还会注册 `deepseek-fetch-api` 抓取源，多抓取源并存且未指定时 `web_fetch` 就会报 `WEB_PROVIDER_AMBIGUOUS`。
+> ⚠️ 按 id 定向的 patch **整体替换**目标行的 `config`（不是深合并），所以自定义覆盖必须写全想保留的键。DSH 0.4.0-alpha.2 的 base `web` 行默认只预写 `fetchProvider: http`，不预设 `searchProvider`；漏写 `fetchProvider` 会把它静默删掉，而 0.4 的官方搜索源还会同时注册抓取源，多抓取源并存且未指定时 `web_fetch` 就会报 `WEB_PROVIDER_AMBIGUOUS`。实现背景见 [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)。
 
 > ⚠️ **接管窗口**：出厂默认 `enabled: false`，接管之后、开启 `enabled` 之前搜索不可用 —— `web` 行已指向本插件，关闭状态下搜索返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`。安装后请立即在设置卡开启 `enabled`。
 
@@ -258,7 +258,7 @@ pnpm test
 | --- | --- |
 | `tests/plugin.test.mjs` | 策略状态机、缓存、降级语义、并发扇出、DeepSeek adapter、`UM_WS_` 迁移、`apply` 挂载、瀑布作用域与真实 cordis 引擎校验集成 |
 | `tests/boundary.test.mjs` | 边界与契约：链式降级、clamp、端点安全、缓存逐出、state machine 细节、manifest 窗口、依赖族版本与 TypeScript-first 工具链契约 |
-| `tests/render.test.mjs` | 浏览器半边（`src/client.ts` 的构建产物 `lib/client.js`）在 React stub + 官方 primitives stub 上的渲染、path op、写前校验与保存竞态契约 |
+| `tests/render.test.mjs` | 浏览器半边构建产物在 React stub + 官方 primitives stub 上的渲染、path op、写前校验与保存竞态契约 |
 | `tests/version.test.mjs` | dev 版本链路 |
 
 ### 🎬 视觉交互测试（Playwright）
@@ -375,7 +375,7 @@ pnpm dev:version:reset    # 还原为基版
 | 支持窗口迁至 0.4.0-alpha.2 族 | `engines.dsh` 与全部 `dsh-*` peer 改为 `>=0.4.0-alpha.2 <0.5.0-0`（`<0.5.0-0` 哨兵挡住 `0.5.0-*` 预发布、放行整个 `0.4.x`），cordis peer `>=4.2.2-alpha.4 <5`、schemastery peer `>=3.20.2-alpha.4 <4`；`0.4.0-alpha.1` 及更早宿主不在本窗口内，`0.3.x` 请继续使用插件 0.9.0 |
 | TypeScript-first 源码与构建 | Host `src/index.ts`、Client `src/client.ts` 成为维护源码；TypeScript 7.1.2 负责 `pnpm typecheck`（`tsc -p tsconfig.json --noEmit`）与 `pnpm build`（`scripts/build.mjs` → `lib/index.js` / `lib/client.js`）。包入口 `main`/`exports`、单文件 `window.__ModuleLoader__.load` 卡片形态、`um-web-search` 设置命名空间与 `providers[]` 结构不变；修改源码后需重新 `pnpm build` |
 | 依赖基线全族对齐 | devDependencies、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 全族迁至 `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4`，官方包仍为 peer/dev-only |
-| base `web` 行与补丁语义不变 | 0.4.0-alpha.2 的 base `web` 行仍只写 `fetchProvider: http`（`dsh-base/cordis.patch.yml:526-529`）；本插件补丁继续写 `searchProvider: um-web-search` + `fetchProvider: http`，安装即接管行为不变 |
+| base `web` 行与补丁语义不变 | 0.4.0-alpha.2 的 base `web` 行默认只写 `fetchProvider: http`（实现证据见 ADR-0015）；本插件补丁继续写 `searchProvider: um-web-search` + `fetchProvider: http`，安装即接管行为不变 |
 | 升级方式 | 从 peer/dev-only 闭包升级无需卸载重装：更新代码/依赖后 `pnpm install && pnpm build`，重新组合 profile 或重启桌面端即可；设置命名空间与配置结构不变，原配置保留 |
 
 ### 0.3.x → 0.4.0 桌面版适配（ADR-0014）

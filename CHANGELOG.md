@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-27
+
+### Fixed
+
+- **Host lifecycle and transport boundaries.** MCP requests now send
+  `MCP-Protocol-Version`, release standard Response bodies on failure, and
+  best-effort `DELETE` sessions behind an independent 1-second timeout. Closed
+  transports reject new fetches, retired Agents are awaited, dual-stack DNS
+  keeps every validated address for family fallback, and proxied routes skip
+  local DNS preflight. Cache TTL is clamped to its documented 1–86400 range;
+  sequential all-timeout failures retain `WEB_ABORTED`.
+- **Client save and credential boundaries.** Partial settings commits keep the
+  new revision fence and only retry credential drafts, `RemoteResult.ok` is
+  checked, null `keys` drafts render safely, and rapid reference churn
+  coalesces to one pending describe under a global four-batch bound. Credential
+  drafts are trimmed, draft fields satisfy the full SettingsValueField prop
+  contract, and the visual stub returns the RemoteResult shape.
+- **Build publish recovery and docs hygiene.** `lib/` is staged before the
+  swap, an interrupted `lib` backup is recovered on the next write build, and
+  public README/patch files no longer expose upstream implementation paths.
+
 ## [0.11.0] - 2026-12-27
 
 ### Changed
