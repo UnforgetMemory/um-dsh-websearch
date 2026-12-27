@@ -12,8 +12,18 @@ const pkgPath = join(root, "package.json");
 // optional target is skipped instead of failing the chain (ADR-0006: the
 // official-primitives card no longer carries an About tab).
 const TARGETS = [
-	{ file: "src/index.ts", needle: /const VERSION = "([^"]+)"/u, prefix: 'const VERSION = "', required: true },
-	{ file: "lib/index.js", needle: /const VERSION = "([^"]+)"/u, prefix: 'const VERSION = "', required: true },
+	{
+		file: "src/host/constants.ts",
+		needle: /const VERSION = "([^"]+)"/u,
+		prefix: 'const VERSION = "',
+		required: true,
+	},
+	{
+		file: "lib/host/constants.js",
+		needle: /const VERSION = "([^"]+)"/u,
+		prefix: 'const VERSION = "',
+		required: true,
+	},
 	{
 		file: "lib/client.js",
 		needle: /const ABOUT_VERSION = "([^"]+)"/u,
@@ -26,6 +36,7 @@ const historyPath = join(root, ".um.agents", "memory", "dev-versions.local.md");
 const pkgRaw = readFileSync(pkgPath, "utf8");
 const current = JSON.parse(pkgRaw).version;
 const reset = process.argv.includes("--reset");
+const checkOnly = process.argv.includes("--check");
 const next = reset ? baseVersion(current) : nextVersion(current);
 
 // Preflight every tracked constant before writing anything. A mismatch means
@@ -47,6 +58,10 @@ for (const target of TARGETS) {
 			`${target.file}: constant "${match[1]}" is out of sync with package.json "${current}" — fix manually before re-running`,
 		);
 	updates.push({ path, content: raw.replace(target.needle, target.prefix + next + '"') });
+}
+if (checkOnly) {
+	console.log(`version chain ok (${current})`);
+	process.exit(0);
 }
 for (const update of updates) writeFileSync(update.path, update.content, "utf8");
 

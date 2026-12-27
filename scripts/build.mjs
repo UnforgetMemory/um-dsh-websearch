@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,8 +8,6 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const tsc = join(root, "node_modules", "typescript", "bin", "tsc");
 const prettier = join(root, "node_modules", "prettier", "bin", "prettier.cjs");
 const libDir = join(root, "lib");
-const clientPath = join(root, "lib", "client.js");
-const hostPath = join(root, "lib", "index.js");
 const scratchRoot = join(root, ".um.agents", "tmp");
 const checkOnly = process.argv.includes("--check");
 
@@ -21,6 +19,16 @@ function runNode(args, label) {
 	});
 	if (result.error) throw new Error(`${label} failed: ${result.error.message}`, { cause: result.error });
 	if (result.status !== 0) throw new Error(`${label} failed with exit code ${result.status ?? "unknown"}`);
+}
+
+async function walkFiles(dir) {
+	const files = [];
+	for (const entry of await readdir(dir, { withFileTypes: true })) {
+		const path = join(dir, entry.name);
+		if (entry.isDirectory()) files.push(...(await walkFiles(path)));
+		else files.push(path);
+	}
+	return files;
 }
 
 async function assertGeneratedFiles(outputDir) {
@@ -55,46 +63,62 @@ async function normalizeAndValidateClient(generatedClientPath) {
 	}
 }
 
-async function formatGeneratedFiles(generatedHostPath, generatedClientPath, ignorePath) {
+async function formatGeneratedFiles(generatedHostPath, ignorePath) {
+	const outputDir = dirname(generatedHostPath);
+	const generatedFiles = (await walkFiles(outputDir)).filter((path) => path.endsWith(".js"));
 	runNode(
-		[
-			prettier,
-			"--config",
-			join(root, ".prettierrc.json"),
-			"--ignore-path",
-			ignorePath,
-			"--write",
-			generatedHostPath,
-			generatedClientPath,
-		],
+		[prettier, "--config", join(root, ".prettierrc.json"), "--ignore-path", ignorePath, "--write", ...generatedFiles],
 		"Prettier",
 	);
 }
 
-async function assertFreshAgainstLib(generatedHostPath, generatedClientPath) {
-	for (const [generated, committed] of [
-		[generatedHostPath, hostPath],
-		[generatedClientPath, clientPath],
-	]) {
-		try {
-			const [expected, actual] = await Promise.all([readFile(generated, "utf8"), readFile(committed, "utf8")]);
-			if (expected !== actual) throw new Error(`generated file is stale: ${relative(root, committed)}; run pnpm build`);
-		} catch (error) {
-			if (error instanceof Error && error.message.startsWith("generated file is stale:")) throw error;
-			throw new Error(`missing committed build artifact: ${relative(root, committed)}; run pnpm build`, {
-				cause: error,
-			});
-		}
+async function assertFreshAgainstLib(outputDir) {
+	const generatedFiles = (await walkFiles(outputDir)).filter((path) => !path.endsWith(".prettierignore"));
+	const committedFiles = await walkFiles(libDir);
+	const generatedByRelative = new Map(generatedFiles.map((path) => [relative(outputDir, path), path]));
+	const committedByRelative = new Map(committedFiles.map((path) => [relative(libDir, path), path]));
+	const generatedNames = [...generatedByRelative.keys()].sort();
+	const committedNames = [...committedByRelative.keys()].sort();
+	if (JSON.stringify(generatedNames) !== JSON.stringify(committedNames)) {
+		throw new Error(
+			`generated lib file set is stale: expected [${generatedNames.join(", ")}], found [${committedNames.join(", ")}]`,
+		);
+	}
+	for (const name of generatedNames) {
+		const [expected, actual] = await Promise.all([
+			readFile(generatedByRelative.get(name), "utf8"),
+			readFile(committedByRelative.get(name), "utf8"),
+		]);
+		if (expected !== actual) throw new Error(`generated file is stale: ${join("lib", name)}; run pnpm build`);
 	}
 }
 
-async function publishFreshLib(generatedHostPath, generatedClientPath) {
-	await mkdir(libDir, { recursive: true });
-	await Promise.all([copyFile(generatedHostPath, hostPath), copyFile(generatedClientPath, clientPath)]);
-
-	const published = new Set(["index.js", "client.js"]);
-	for (const entry of await readdir(libDir)) {
-		if (!published.has(entry)) await rm(join(libDir, entry), { recursive: true, force: true });
+async function publishFreshLib(outputDir) {
+	const staging = await mkdtemp(join(scratchRoot, "um-dsh-websearch-publish-"));
+	let backup;
+	try {
+		for (const generated of await walkFiles(outputDir)) {
+			if (generated.endsWith(".prettierignore")) continue;
+			const target = join(staging, relative(outputDir, generated));
+			await mkdir(dirname(target), { recursive: true });
+			await copyFile(generated, target);
+		}
+		backup = join(scratchRoot, `um-dsh-websearch-lib-backup-${process.pid}-${Date.now()}`);
+		try {
+			await rename(libDir, backup);
+		} catch (error) {
+			if (error?.code !== "ENOENT") throw error;
+			backup = undefined;
+		}
+		try {
+			await rename(staging, libDir);
+		} catch (error) {
+			if (backup !== undefined) await rename(backup, libDir).catch(() => {});
+			throw error;
+		}
+		if (backup !== undefined) await rm(backup, { recursive: true, force: true });
+	} finally {
+		await rm(staging, { recursive: true, force: true });
 	}
 }
 
@@ -112,13 +136,13 @@ async function main() {
 
 		const { generatedClientPath, generatedHostPath } = await assertGeneratedFiles(outputDir);
 		await normalizeAndValidateClient(generatedClientPath);
-		await formatGeneratedFiles(generatedHostPath, generatedClientPath, prettierIgnorePath);
+		await formatGeneratedFiles(generatedHostPath, prettierIgnorePath);
 		await normalizeAndValidateClient(generatedClientPath);
 
 		if (checkOnly) {
-			await assertFreshAgainstLib(generatedHostPath, generatedClientPath);
+			await assertFreshAgainstLib(outputDir);
 		} else {
-			await publishFreshLib(generatedHostPath, generatedClientPath);
+			await publishFreshLib(outputDir);
 			process.stdout.write("built lib/index.js and lib/client.js\n");
 		}
 	} finally {

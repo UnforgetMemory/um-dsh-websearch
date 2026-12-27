@@ -1,482 +1,106 @@
 import z from "@deepseek-ai/schemastery";
-import { credentialRef, isCredentialRefName } from "@deepseek-ai/dsh-credentials";
+import { credentialRef, isCredentialRefName, normalizeApiKey } from "@deepseek-ai/dsh-credentials";
 import { launchEnvironmentOf } from "@deepseek-ai/dsh-launch-environment";
 import { WebError } from "@deepseek-ai/dsh-web";
-import { proxyRouteFor } from "@deepseek-ai/dsh-http-proxy";
-import { isIP } from "node:net";
-import { lookup } from "node:dns/promises";
-import { Agent, fetch as undiciFetch } from "undici";
-import type { Dispatcher } from "undici";
 import type { Context } from "@deepseek-ai/cordis";
-import type { CredentialProvider, CredentialRef } from "@deepseek-ai/dsh-credentials";
-import type { WebSearchProvider, WebSearchRequest, WebSearchResult, WebSearchSource } from "@deepseek-ai/dsh-web";
+import type { CredentialRef } from "@deepseek-ai/dsh-credentials";
+import type { WebSearchProvider, WebSearchRequest, WebSearchResult } from "@deepseek-ai/dsh-web";
+import { BACKEND_SPECS, EXA_SPEC } from "./host/backends/index.js";
+import {
+	CACHE_MAX_ENTRIES,
+	DEFAULT_DEEPSEEK_API_VERSION,
+	DEFAULT_DEEPSEEK_BASE_URL,
+	DEFAULT_DEEPSEEK_MAX_TOKENS,
+	DEFAULT_DEEPSEEK_MAX_USES,
+	DEFAULT_DEEPSEEK_MODEL,
+	DEFAULT_EXA_API_KEY_ENV,
+	DEFAULT_EXA_BASE_URL,
+	DEFAULT_EXA_MCP_BASE_URL,
+	DEFAULT_NUM_RESULTS,
+	DEFAULT_PARALLEL_API_KEY_ENV,
+	DEFAULT_PARALLEL_BASE_URL,
+	DEFAULT_PARALLEL_MCP_BASE_URL,
+	DEFAULT_PARALLEL_MODE,
+	DEFAULT_PARALLEL_NUM_RESULTS,
+	DEFAULT_PREFERRED,
+	DEFAULT_SEARCH_BUDGET_MS,
+	DEFAULT_SEARCH_TYPE,
+	DEFAULT_SOURCE_TIMEOUT_SECONDS,
+	EXA_PROVIDER_ID,
+	LEGACY_EXA_API_KEY_ENV,
+	LEGACY_PARALLEL_API_KEY_ENV,
+	MAX_SEARCH_BUDGET_MS,
+	MAX_SOURCE_TIMEOUT_SECONDS,
+	MCP_PROTOCOL_VERSION,
+	MIN_SEARCH_BUDGET_MS,
+	MIN_SOURCE_TIMEOUT_SECONDS,
+	SEARCH_BASE_URL_ENV,
+	UM_PROVIDER_ID,
+	UM_WS_DEEPSEEK_API_KEY,
+	UM_WS_EXA_API_KEY,
+	UM_WS_MIGRATION_PAIRS,
+	UM_WS_PARALLEL_API_KEY,
+	USER_AGENT,
+	VERSION,
+	softDeadlineOf,
+} from "./host/constants.js";
+import type {
+	Attempt,
+	BackendSpec,
+	CacheEntry,
+	ConcurrentSource,
+	ConfigEntry,
+	ConfigRuntime,
+	DegradableWebError,
+	DeepSeekResponse,
+	EndpointResolver,
+	JsonObject,
+	JsonValue,
+	KeyConfig,
+	LiveSection,
+	OwnedFetch,
+	PinnedEndpoint,
+	ProviderConfig,
+	ResolvedKeyConfig,
+	ResolvedOptions,
+	ResolvedProvider,
+	SearchBudget,
+	SettledSource,
+	TruncationState,
+} from "./host/contracts.js";
+import { isRecord, isPositiveInteger } from "./host/contracts.js";
+import {
+	assertEndpoint,
+	endpointResolverFor,
+	isUsableEndpoint,
+	normalizeBaseUrl,
+	normalizeCredentialRef,
+	normalizeProviderId,
+} from "./host/endpoints.js";
+import {
+	abortable,
+	combinedFailure,
+	combinedTimeouts,
+	formatSpan,
+	isAbortError,
+	isDegradableStatus,
+	isSourceTimeout,
+	markDegradable,
+	searchAborted,
+	searchBudgetExceeded,
+	throwIfSearchAborted,
+} from "./host/errors.js";
+import { mcpContentText, mcpErrorMessage, mcpSseData } from "./host/protocol/mcp.js";
+import { mapDeepSeekResponse } from "./host/protocol/deepseek.js";
+import { cloneResult, mergeSources, paramsFingerprint } from "./host/results.js";
+import { PinnedTransport, defaultOwnedFetch, readResponseJson, readResponseText } from "./host/transport.js";
 
-/** JSON-like values accepted from provider APIs and hand-edited settings. */
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue | undefined };
-type JsonObject = { [key: string]: any };
-/** DNS lookup used by the endpoint policy; injectable so tests never touch the network. */
-type EndpointResolver = (hostname: string) => readonly string[] | Promise<readonly string[]>;
-/** One endpoint whose hostname was preflighted and whose address is pinned. */
-interface PinnedEndpoint {
-	url: string;
-	hostname: string;
-	address: string;
-	family: 4 | 6;
-}
-interface CachedDispatcher {
-	dispatcher: Agent;
-	endpoint: PinnedEndpoint;
-}
-type OwnedFetch = (input: string, init: RequestInit & { dispatcher?: Dispatcher }) => Promise<Response>;
-const defaultOwnedFetch = undiciFetch as unknown as OwnedFetch;
-
-/** One credential key in the ordered provider strategy. */
-interface KeyConfig {
-	ref?: string;
-	enabled?: boolean;
-	allowFreeToPaid?: boolean;
-	allowPaidToFree?: boolean;
-}
-
-/** A normalized key used by runtime attempt chains. */
-interface ResolvedKeyConfig {
-	ref: string;
-	enabled: boolean;
-	allowFreeToPaid: boolean;
-	allowPaidToFree: boolean;
-}
-
-/** One paid or anonymous transport tier. */
-interface TransportConfig {
-	enabled?: boolean;
-	baseURL?: string;
-}
-
-/** One provider entry as stored by the Config schema. */
-interface ProviderConfig {
-	id?: string;
-	name?: string;
-	enabled?: boolean;
-	primaryTier?: string;
-	paid?: TransportConfig;
-	free?: TransportConfig;
-	keys?: KeyConfig[];
-	keysStrategy?: string;
-	numResults?: number;
-	params?: Record<string, JsonValue>;
-	[key: string]: any;
-}
-
-/** The live, flattened view consumed by the strategy resolver. */
-interface LiveSection {
-	enabled?: boolean;
-	defaultProvider?: string;
-	preferred?: string;
-	concurrency?: number;
-	cache?: { enabled?: boolean; ttlSeconds?: number };
-	sourceTimeoutSeconds?: number;
-	searchBudgetMs?: number;
-	endpointResolver?: EndpointResolver;
-	providers?: ProviderConfig[];
-	[key: string]: any;
-}
-
-/** A projected provider with effective transport and key settings. */
-interface ResolvedProvider {
-	id: string;
-	name: string;
-	spec?: BackendSpec;
-	isDeepSeek: boolean;
-	enabled: boolean;
-	primaryTier: "paid" | "free";
-	paid: { enabled: boolean; baseURL: string };
-	free: { enabled: boolean; baseURL: string };
-	keys: ResolvedKeyConfig[];
-	keysStrategy: "ordered" | "random";
-	numResults: number;
-	params: Record<string, any>;
-}
-
-/** Fully resolved strategy options for one operation. */
-interface ResolvedOptions {
-	ctx: Context;
-	enabled: boolean;
-	defaultProvider: string;
-	concurrency: number;
-	cacheEnabled: boolean;
-	ttlSeconds: number;
-	sourceTimeoutSeconds: number;
-	searchBudgetMs: number;
-	endpointResolver?: EndpointResolver;
-	providers: ResolvedProvider[];
-}
-
-/** WebError enriched with chain-degradation metadata used internally. */
-interface DegradableWebError extends WebError {
-	_degradable?: boolean;
-	degradedStatus?: number;
-	timedOut?: boolean;
-	budgetExceeded?: boolean;
-}
-
-/** REST/MCP request options shared by backend specs. */
-interface BackendOptions extends Record<string, any> {
-	baseURL?: string;
-	numResults: number;
-}
-
-/** One provider backend's private request/response implementation. */
-interface BackendSpec {
-	name: "exa" | "parallel";
-	providerName: string;
-	mcpTool: string;
-	mcpArguments(request: WebSearchRequest, opts: BackendOptions, sessionId?: string): JsonObject;
-	mcpPayload(text: string): WebSearchResult;
-	mcpPostInitialize: boolean;
-	buildRequest(
-		request: WebSearchRequest,
-		opts: BackendOptions & { baseURL: string },
-	): {
-		method: "POST";
-		url: string;
-		keyHeader: string;
-		body: JsonObject;
-		headers: Record<string, string>;
-	};
-	mapResponse(response: JsonObject): WebSearchResult;
-	errorMessage(parsed: JsonObject): string | undefined;
-}
-
-/** Parsed JSON-RPC message returned by an anonymous MCP endpoint. */
-interface McpMessage extends JsonObject {
-	result?: JsonObject;
-	error?: JsonValue;
-}
-
-/** One textual result block parsed from an anonymous Exa MCP response. */
-interface McpResultBlock {
-	title: string;
-	url?: string;
-	publishedAt?: string;
-	highlights?: string[];
-}
-
-/** The volatile references exposed by schemastery's resolved Config object. */
-interface ConfigEntry {
-	enabled?: { get(): boolean } | boolean;
-	defaultProvider?: { get(): string } | string;
-	concurrency?: { get(): number } | number;
-	cache?: { get(): LiveSection["cache"] } | LiveSection["cache"];
-	sourceTimeoutSeconds?: { get(): number } | number;
-	providers?: { get(): ProviderConfig[] } | ProviderConfig[];
-	[key: string]: any;
-}
-
-/** One runtime attempt: a tier plus the key used by a paid attempt. */
-interface Attempt {
-	tier: "paid" | "free";
-	key?: ResolvedKeyConfig;
-}
-
-/** One concurrent source paired with its attempt. */
-interface ConcurrentSource {
-	provider: ResolvedProvider;
-	attempt: Attempt;
-}
-
-/** Mutable truncation facts shared across a fan-out search. */
-interface TruncationState {
-	timedOut: boolean;
-	partial: boolean;
-	budgetExceeded: boolean;
-}
-
-/** One whole-search deadline shared by every sequential or concurrent attempt. */
-interface SearchBudget {
-	signal: AbortSignal;
-	maxMs: number;
-}
-
-/** Cache entry stored by the in-memory result cache. */
-interface CacheEntry {
-	expiresAt: number;
-	result: WebSearchResult;
-}
-
-/** Outcome of one source in a concurrent search. */
-type SettledSource = { ok: true; value: WebSearchResult } | { ok: false; error: DegradableWebError };
-
-/** Minimal fiber shape read by the internal/config waterfall guard. */
-interface ConfigRuntime {
-	runtime?: { Config?: unknown; name?: string };
-	entry?: unknown;
-}
-
-/** Schemastery's callable schema object, narrowed to the surface this plugin uses. */
-interface ConfigSchema {
-	(data?: any, options?: any): any;
-	dict?: Record<string, unknown>;
-}
-
-/** Minimal JSON-RPC tool-call content entry returned by an MCP server. */
-interface McpContentEntry {
-	type?: string;
-	text?: string;
-}
-interface DeepSeekCitation {
-	url?: string;
-	cited_text?: string;
-}
-interface DeepSeekContentBlock {
-	type?: string;
-	content?: DeepSeekContentBlock[];
-	url?: string;
-	title?: string;
-	snippet?: string;
-	page_age?: string;
-	citations?: DeepSeekCitation[];
-	[key: string]: unknown;
-}
-interface DeepSeekResponse {
-	content?: DeepSeekContentBlock[];
-	[key: string]: unknown;
-}
-//#region lib/types/strategy-provider.js
-/**
- * Multi-provider web search (Exa + Parallel + DeepSeek Official) under one
- * umbrella provider (`um-web-search`, legacy alias `exa`). The shared
- * components live here and each backend contributes one self-contained spec:
- * endpoints, request builder, response mapper, error-message extractor, and
- * MCP handshake semantics. DeepSeek Official uses the Anthropic-compatible
- * Messages wire protocol through this plugin's pinned transport and never
- * registers under the official id.
- *
- * Strategy (ADR-0004): `providers[]` is an ordered list whose index IS the
- * priority. Each provider carries two tiers (paid REST / free anonymous MCP)
- * with independent enable flags, a `primaryTier`, an ordered/random key list,
- * and per-key two-way fallback switches (`allowFreeToPaid` / `allowPaidToFree`).
- * A sequential search walks one provider's tier chain (tier → same-tier keys →
- * switch-gated other tier), then degrades to the next provider on a server-side
- * rejection. With `concurrency > 1` the umbrella sends every enabled source
- * (provider × tier × key) through a bounded worker pool and merges the successes. An
- * in-memory TTL cache (ADR-0004 D6) serves repeat queries.
- *
- * The wire formats and native `fetch` client are provider-private and do not
- * use `ctx.llm`. One options thunk per operation, credentials resolved per
- * search, availability computed live so a Settings toggle takes effect on the
- * next operation.
- * @module um-dsh-websearch/provider
- */
-/** Umbrella provider id this plugin registers under in `ctx.web`. */
-const UM_PROVIDER_ID = "um-web-search";
-/** Legacy provider id kept as a thin alias for `searchProvider: exa` deployments. */
-const EXA_PROVIDER_ID = "exa";
-/** Version string carried by the user-agent and the MCP client info. */
-const VERSION = "0.10.0";
-/** Attribution header sent on every request. Bump with the package version. */
-const USER_AGENT = `um-dsh-websearch/${VERSION}`;
-/** MCP protocol version this client speaks. */
-const MCP_PROTOCOL_VERSION = "2025-06-18";
-/** Cap on per-result text fetched back as the snippet source (request side). */
-const REQUEST_SNIPPET_CHARACTERS = 700;
-/** Cap on the locally retained snippet (both backends, both transports). */
-const SNIPPET_MAX_CHARACTERS = 800;
-//#endregion
-//#region lib/types/constants.js
-/**
- * Credential references under the UM_WS_ namespace (ADR-0004 D4): every key
- * this plugin resolves lives under a namespaced reference so it can never be
- * mistaken for (or polluted by) the dsh base packages' `EXA_API_KEY` /
- * `PARALLEL_API_KEY` / `DEEPSEEK_API_KEY`.
- */
-const UM_WS_EXA_API_KEY = "UM_WS_EXA_API_KEY";
-const UM_WS_PARALLEL_API_KEY = "UM_WS_PARALLEL_API_KEY";
-const UM_WS_DEEPSEEK_API_KEY = "UM_WS_DEEPSEEK_API_KEY";
-/** Legacy default references this plugin accepted before 0.6.0 (migration sources). */
-const LEGACY_EXA_API_KEY_ENV = "EXA_API_KEY";
-const LEGACY_PARALLEL_API_KEY_ENV = "PARALLEL_API_KEY";
-/** Pairs the one-time credential copy migration walks (legacy source → UM_WS_ target). */
-const UM_WS_MIGRATION_PAIRS = [
-	[LEGACY_EXA_API_KEY_ENV, UM_WS_EXA_API_KEY],
-	[LEGACY_PARALLEL_API_KEY_ENV, UM_WS_PARALLEL_API_KEY],
-];
-/** Default reference a legacy `apiKeyEnv` value maps to when it equals the legacy default. */
-const DEFAULT_EXA_API_KEY_ENV = UM_WS_EXA_API_KEY;
-const DEFAULT_PARALLEL_API_KEY_ENV = UM_WS_PARALLEL_API_KEY;
-const DEFAULT_EXA_BASE_URL = "https://api.exa.ai";
-const DEFAULT_PARALLEL_BASE_URL = "https://api.parallel.ai";
-const DEFAULT_EXA_MCP_BASE_URL = "https://mcp.exa.ai/mcp";
-const DEFAULT_PARALLEL_MCP_BASE_URL = "https://search.parallel.ai/mcp";
-const DEFAULT_NUM_RESULTS = 5;
-const DEFAULT_PARALLEL_NUM_RESULTS = 10;
-const DEFAULT_SEARCH_TYPE = "auto";
-const DEFAULT_PARALLEL_MODE = "fast";
-const DEFAULT_PREFERRED = "exa";
-const SEARCH_BASE_URL_ENV = "EXA_BASE_URL";
-/** DeepSeek Official defaults, mirroring @deepseek-ai/dsh-web-search-deepseek. */
-const DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com/anthropic/v1";
-const DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash";
-const DEFAULT_DEEPSEEK_MAX_USES = 5;
-/** Anthropic-version header value the official DeepSeek search provider sends. */
-const DEFAULT_DEEPSEEK_API_VERSION = "2023-06-01";
-/** `max_tokens` the official DeepSeek search provider requires per request. */
-const DEFAULT_DEEPSEEK_MAX_TOKENS = 4096;
-/**
- * How long a concurrent search waits for late sources before delivering the
- * first successful merge. The host gives `web_search` 60 s overall, so the
- * default starts well inside that budget, and the hard search budget below is
- * always the final ceiling.
- */
-const CONCURRENT_SOFT_DEADLINE_MS = 10_000;
-/**
- * Default cap on how long ONE source attempt may run before it is abandoned.
- * It stays below the host's 60 s `web_search` budget so a hung primary can
- * leave room for a sequential fallback.
- */
-const DEFAULT_SOURCE_TIMEOUT_SECONDS = 24;
-/** Default cap on the whole search, independent of the host's 60 s tool budget. */
-const DEFAULT_SEARCH_BUDGET_MS = 55_000;
-const MIN_SEARCH_BUDGET_MS = 100;
-const MAX_SEARCH_BUDGET_MS = 60_000;
-/** Schema bounds for the per-source timeout, in seconds. */
-const MIN_SOURCE_TIMEOUT_SECONDS = 10;
-const MAX_SOURCE_TIMEOUT_SECONDS = 3600;
-/** Instance override so tests can exercise the deadline without waiting 10s. */
-const softDeadlineOf = (provider: { softDeadlineMs?: number }): number =>
-	Number.isInteger(provider.softDeadlineMs) ? (provider.softDeadlineMs as number) : CONCURRENT_SOFT_DEADLINE_MS;
-/** In-memory cache: entry cap and the cap past which the oldest entry evicts. */
-const CACHE_MAX_ENTRIES = 64;
-//#endregion
-//#region lib/types/shared.js
-/**
- * Shared helpers consumed by the strategy provider and all backend runners.
- * They keep the chain semantics (abort, degradable-status marking, credential
- * resolution, credential-ref validation, the JSON-RPC streamable-HTTP parser)
- * in one place so the backend specs stay small.
- */
-/** Strip trailing slashes so `${baseURL}/search` never doubles them. */
-function normalizeBaseUrl(value: string): string {
-	const stripped = value.replace(/\/+$/u, "");
-	try {
-		return normalizeEndpointUrl(stripped);
-	} catch {
-		return stripped;
+declare module "@deepseek-ai/cordis" {
+	interface Events {
+		"loader/volatile-update": () => void;
 	}
 }
-/** Canonical provider and credential-ref names used by validation and runtime projection. */
-function normalizeProviderId(value: unknown): string {
-	return typeof value === "string" ? value.trim() : "";
-}
-function normalizeCredentialRef(value: unknown): string {
-	return typeof value === "string" ? value.trim() : "";
-}
-/** Canonical host name: URL parsing lowercases it; DNS names also drop trailing dots. */
-function normalizeHostname(hostname: string): string {
-	return hostname
-		.replace(/^\[|\]$/gu, "")
-		.toLowerCase()
-		.replace(/\.+$/u, "");
-}
-/** Return the same endpoint with a canonical hostname and no synthetic root slash. */
-function normalizeEndpointUrl(value: string): string {
-	const url = new URL(value);
-	const hostname = normalizeHostname(url.hostname);
-	if (hostname.length > 0) url.hostname = hostname;
-	const result = url.toString();
-	return url.pathname === "/" && url.search.length === 0 && url.hash.length === 0 ? result.slice(0, -1) : result;
-}
-/** Reject literal private, loopback, link-local and metadata address forms. */
-function isPrivateAddress(hostname: string): boolean {
-	const address = normalizeHostname(hostname);
-	const addressType = isIP(address);
-	if (addressType === 4) {
-		const [a, b] = address.split(".").map(Number);
-		if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
-		if (a === 100 && b >= 64 && b <= 127) return true;
-		if (a === 169 && b === 254) return true;
-		if (a === 172 && b >= 16 && b <= 31) return true;
-		if (a === 192 && (b === 0 || b === 168)) return true;
-		if (a === 198 && b >= 18 && b <= 19) return true;
-		return false;
-	}
-	if (addressType !== 6) return false;
-	if (address === "::" || address === "::1") return true;
-	// URL canonicalizes IPv4-mapped addresses to ::ffff:7f00:1 and friends.
-	if (address.startsWith("::ffff:")) return true;
-	if (/^(fc|fd|fe[89ab])/u.test(address)) return true;
-	return false;
-}
-/** Reject names that explicitly point at the local host, a private network, or metadata. */
-function isPrivateHostname(hostname: string): boolean {
-	const host = normalizeHostname(hostname);
-	return (
-		host === "localhost" ||
-		host.endsWith(".localhost") ||
-		host.endsWith(".local") ||
-		host.endsWith(".internal") ||
-		host.endsWith(".lan") ||
-		host === "metadata" ||
-		host === "metadata.google.internal"
-	);
-}
-/**
- * Validate one configured base URL. HTTPS is required whenever credentials
- * travel on the paid tier; anonymous MCP may use public HTTP for compatibility,
- * but still rejects redirects and every private destination.
- */
-function isUsableEndpoint(value: unknown, options: { requireHttps?: boolean } = {}): value is string {
-	if (typeof value !== "string" || !URL.canParse(value)) return false;
-	const url = new URL(value);
-	if (url.protocol !== "https:" && (url.protocol !== "http:" || options.requireHttps === true)) return false;
-	const hostname = normalizeHostname(url.hostname);
-	if (hostname.length === 0) return false;
-	return !isPrivateAddress(hostname) && !isPrivateHostname(hostname);
-}
-/** Throw a stable configuration error at the transport boundary. */
-async function assertEndpoint(
-	value: string,
-	providerName: string,
-	options: { requireHttps?: boolean; resolve?: EndpointResolver } = {},
-): Promise<PinnedEndpoint> {
-	if (!isUsableEndpoint(value, options))
-		throw new WebError(`${providerName} endpoint must be a public HTTP(S) endpoint`, "WEB_PROVIDER_ERROR");
-	const url = normalizeEndpointUrl(value);
-	const hostname = normalizeHostname(new URL(url).hostname);
-	const literalFamily = isIP(hostname);
-	if (literalFamily === 4 || literalFamily === 6) return { url, hostname, address: hostname, family: literalFamily };
-	if (options.resolve === undefined)
-		throw new WebError(`${providerName} endpoint DNS lookup failed`, "WEB_PROVIDER_ERROR");
-	let addresses: readonly string[];
-	try {
-		addresses = await options.resolve(hostname);
-	} catch (error) {
-		throw new WebError(`${providerName} endpoint DNS lookup failed`, "WEB_PROVIDER_ERROR", { cause: error });
-	}
-	if (
-		addresses.length === 0 ||
-		addresses.some((address) => {
-			const normalized = normalizeHostname(address);
-			return isPrivateAddress(normalized) || isPrivateHostname(normalized);
-		})
-	)
-		throw new WebError(`${providerName} endpoint resolves to a private address`, "WEB_PROVIDER_ERROR");
-	const address = addresses.map(normalizeHostname).find((candidate) => isIP(candidate) === 4 || isIP(candidate) === 6);
-	if (address === undefined)
-		throw new WebError(`${providerName} endpoint DNS lookup returned no public address`, "WEB_PROVIDER_ERROR");
-	const family = isIP(address);
-	return { url, hostname, address, family: family as 4 | 6 };
-}
-async function resolveHostname(hostname: string): Promise<readonly string[]> {
-	const records = await lookup(hostname, { all: true, verbatim: true });
-	return records.map((record) => record.address);
-}
-function endpointResolverFor(
-	opts: Pick<ResolvedOptions, "endpointResolver">,
-	value: string,
-): EndpointResolver | undefined {
-	void value;
-	return opts.endpointResolver ?? resolveHostname;
-}
+
 /** Clone JSON-like provider parameters so runtime reads cannot mutate settings. */
 function cloneParams(value: unknown): JsonValue {
 	if (value == null || typeof value !== "object") return {};
@@ -487,7 +111,7 @@ function cloneParams(value: unknown): JsonValue {
 			return value.map(
 				(item: unknown) => (item != null && typeof item === "object" ? cloneParams(item) : item) as JsonValue,
 			) as unknown as JsonValue;
-		const copy: JsonObject = {};
+		const copy: { [key: string]: JsonValue | undefined } = {};
 		for (const [key, item] of Object.entries(value))
 			copy[key] = item != null && typeof item === "object" ? cloneParams(item) : item;
 		return copy;
@@ -501,10 +125,6 @@ function cloneParams(value: unknown): JsonValue {
 function isValidApiKeyEnv(value: unknown): value is string {
 	return typeof value === "string" && isCredentialRefName(value);
 }
-/** True for result limits that can be sent to the APIs. */
-function isPositiveInteger(value: unknown): value is number {
-	return Number.isInteger(value) && (value as number) > 0;
-}
 /** True when the value names a supported Exa `type` parameter. */
 function isSearchType(value: unknown): value is "auto" | "neural" | "keyword" {
 	return value === "auto" || value === "neural" || value === "keyword";
@@ -513,474 +133,6 @@ function isSearchType(value: unknown): value is "auto" | "neural" | "keyword" {
 function isParallelMode(value: unknown): value is "turbo" | "fast" | "basic" | "advanced" {
 	return value === "turbo" || value === "fast" || value === "basic" || value === "advanced";
 }
-/** Clamp one search's result count into [min, max]. */
-function clampRange(value: unknown, fallback: number, min: number, max: number): number {
-	if (!isPositiveInteger(value)) return fallback;
-	return Math.min(Math.max(value, min), max);
-}
-/**
- * Flag a provider error as a server-side rejection eligible for chain degradation.
- *
- * When a status is supplied it is CLASSIFIED here rather than trusted from the
- * caller: a client error (400/404/422) must stay terminal no matter which call
- * site raised it, otherwise the anonymous-MCP paths would silently switch
- * providers on a request the README promises never degrades. Callers with no
- * status to offer (a JSON-RPC `error` object) mark unconditionally, which is the
- * documented behaviour for an unclassifiable server-side rejection.
- */
-function markDegradable(error: WebError, status?: number): DegradableWebError {
-	const degraded = error as DegradableWebError;
-	if (status !== void 0 && Number.isInteger(status)) {
-		if (!isDegradableStatus(status)) return degraded;
-		degraded.degradedStatus = status;
-	}
-	degraded._degradable = true;
-	return degraded;
-}
-/**
- * True for the error this plugin raises when ONE source ran past
- * `sourceTimeoutSeconds` and was abandoned.
- *
- * A timeout is deliberately NOT a caller cancellation, even though both surface
- * as `WEB_ABORTED`: the caller's abort means "stop the whole search", while a
- * source timing out means "this one attempt is hopeless, try the next". Keeping
- * them apart is what lets the chain degrade on a hung tier without letting a
- * cancelled search continue in the background.
- */
-function isSourceTimeout(error: unknown): error is DegradableWebError {
-	return error instanceof WebError && (error as DegradableWebError).timedOut === true;
-}
-/** Render a millisecond span the way the timeout message reports it. */
-function formatSpan(ms: number): string {
-	return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
-}
-/** HTTP statuses that signal a server-side rejection the chain may degrade from. */
-function isDegradableStatus(status: number): boolean {
-	return status === 401 || status === 402 || status === 403 || status === 429 || status >= 500;
-}
-/**
- * Collect the JSON-RPC response object from an MCP streamable-HTTP body.
- * Exa frames its answers as SSE `data:` lines; Parallel answers a plain JSON
- * body. Both shapes are accepted: a body whose first non-blank character is
- * `{` parses as one JSON-RPC message, anything else scans for `data:` frames.
- * @param response - the fetch Response of one MCP exchange.
- * @param signal - abort signal for the surrounding search.
- * @returns the parsed JSON-RPC message, or undefined when none carried a result.
- */
-async function mcpSseData(
-	response: Response,
-	signal: AbortSignal | undefined,
-	providerName: string,
-): Promise<McpMessage | undefined> {
-	let text;
-	try {
-		text = await response.text();
-	} catch (error) {
-		if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
-		throw new WebError(`${providerName} anonymous MCP read failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
-			cause: error,
-		});
-	}
-	const trimmed = text.trim();
-	if (trimmed.startsWith("{")) {
-		let parsed: McpMessage;
-		try {
-			parsed = JSON.parse(trimmed) as McpMessage;
-		} catch (error) {
-			throw new WebError(`${providerName} anonymous MCP returned an unparseable payload`, "WEB_PROVIDER_ERROR", {
-				cause: error,
-			});
-		}
-		if (parsed != null && typeof parsed === "object" && (parsed.result !== void 0 || parsed.error !== void 0))
-			return parsed;
-		return void 0;
-	}
-	for (const line of text.split(/\r?\n/u)) {
-		if (!line.startsWith("data:")) continue;
-		const payload = line.slice(5).trim();
-		if (payload.length === 0) continue;
-		let parsed: McpMessage;
-		try {
-			parsed = JSON.parse(payload) as McpMessage;
-		} catch (error) {
-			throw new WebError(`${providerName} anonymous MCP returned an unparseable payload`, "WEB_PROVIDER_ERROR", {
-				cause: error,
-			});
-		}
-		if (parsed != null && typeof parsed === "object" && (parsed.result !== void 0 || parsed.error !== void 0))
-			return parsed;
-	}
-	return void 0;
-}
-/** Extract the human-readable message from an MCP error object, if any. */
-function mcpErrorMessage(parsed: McpMessage | undefined): string | undefined {
-	if (parsed == null) return void 0;
-	const error = parsed.error;
-	if (error == null) return void 0;
-	if (typeof error === "string" && error.length > 0) return error;
-	const errorRecord = error as { message?: unknown };
-	if (typeof errorRecord.message === "string" && errorRecord.message.length > 0) return errorRecord.message;
-	return void 0;
-}
-/** Extract text content from an MCP result for diagnostics and payload parsing. */
-function mcpContentText(parsed: McpMessage | undefined): string {
-	const content = parsed?.result?.content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.filter(
-			(entry): entry is McpContentEntry =>
-				entry != null && typeof entry === "object" && entry.type === "text" && typeof entry.text === "string",
-		)
-		.map((entry) => entry.text as string)
-		.join("\n")
-		.trim();
-}
-function mapDeepSeekResponse(response: DeepSeekResponse): WebSearchResult {
-	const blocks = Array.isArray(response.content) ? response.content : [];
-	const snippets = new Map<string, string>();
-	for (const block of blocks) {
-		if (block.type !== "text" || !Array.isArray(block.citations)) continue;
-		for (const citation of block.citations) {
-			if (
-				typeof citation.url === "string" &&
-				citation.url.length > 0 &&
-				typeof citation.cited_text === "string" &&
-				citation.cited_text.length > 0 &&
-				!snippets.has(citation.url)
-			)
-				snippets.set(citation.url, citation.cited_text);
-		}
-	}
-	const resultBlocks = blocks.filter((block) => block.type === "web_search_tool_result");
-	if (resultBlocks.length === 0)
-		throw new WebError(
-			"DeepSeek returned no web_search_tool_result blocks; the request may not have triggered native web search",
-			"WEB_PROVIDER_ERROR",
-		);
-	const seen = new Set<string>();
-	const sources: WebSearchSource[] = [];
-	for (const block of resultBlocks) {
-		if (!Array.isArray(block.content)) continue;
-		for (const item of block.content) {
-			if (
-				item.type !== "web_search_result" ||
-				typeof item.url !== "string" ||
-				item.url.length === 0 ||
-				seen.has(item.url)
-			)
-				continue;
-			seen.add(item.url);
-			const snippet =
-				typeof item.snippet === "string" && item.snippet.length > 0 ? item.snippet : snippets.get(item.url);
-			sources.push({
-				url: item.url,
-				...(typeof item.title === "string" && item.title.length > 0 ? { title: item.title } : {}),
-				...(snippet !== undefined && snippet.length > 0 ? { snippet } : {}),
-				...(typeof item.page_age === "string" && item.page_age.length > 0 ? { publishedAt: item.page_age } : {}),
-			});
-		}
-	}
-	return { sources, truncated: false };
-}
-/** Throw the provider's stable cancellation error while retaining the caller's reason. */
-function searchAborted(signal: AbortSignal | undefined, fallback?: unknown): WebError {
-	return new WebError("web search aborted", "WEB_ABORTED", {
-		cause: signal?.aborted === true ? signal.reason : fallback,
-	});
-}
-/** Race a same-process asynchronous preflight against caller cancellation. */
-function abortable<T>(operation: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-	if (signal === void 0) return operation;
-	if (signal.aborted) {
-		// The operation is already in flight and nobody will await it now; a late
-		// rejection must not surface as an unhandled rejection.
-		Promise.resolve(operation).catch(() => {});
-		return Promise.reject(searchAborted(signal));
-	}
-	return new Promise((resolve, reject) => {
-		let settled = false;
-		const onAbort = () => {
-			settled = true;
-			// Same reason: the abort wins, so the abandoned operation's eventual
-			// rejection has no consumer — swallow it rather than crashing the host.
-			Promise.resolve(operation).catch(() => {});
-			reject(searchAborted(signal));
-		};
-		signal.addEventListener("abort", onAbort, { once: true });
-		operation.then(
-			(value) => {
-				signal.removeEventListener("abort", onAbort);
-				if (!settled) resolve(value);
-			},
-			(error) => {
-				signal.removeEventListener("abort", onAbort);
-				if (!settled) reject(new Error(String(error).replace(/^Error: /u, ""), { cause: error }));
-			},
-		);
-	});
-}
-/** Throw the provider's stable cancellation error when the caller already aborted. */
-function throwIfSearchAborted(signal: AbortSignal | undefined): void {
-	if (signal?.aborted === true) throw searchAborted(signal);
-}
-/** True for a fetch/`AbortSignal` abort, surfaced as `WEB_ABORTED`. */
-function isAbortError(error: unknown): boolean {
-	return typeof DOMException === "function" && error instanceof DOMException && error.name === "AbortError";
-}
-/** Combine every provider's terminal failure into one surfaced error. */
-function combinedFailure(errors: readonly unknown[], prefix: string): WebError {
-	const joined = errors
-		.map((error) => (error as { message?: unknown } | null | undefined)?.message ?? String(error))
-		.join("; ");
-	return new WebError(`${prefix} (${joined})`, "WEB_PROVIDER_ERROR", { cause: errors.at(-1) });
-}
-/**
- * Combine every timed-out source into one surfaced error.
- *
- * Kept at `WEB_ABORTED` because the search still failed for the same reason a
- * cancellation does — nothing was wrong with the request — and kept `timedOut`
- * so an enclosing chain may still degrade from it.
- */
-function combinedTimeouts(errors: readonly DegradableWebError[]): DegradableWebError {
-	const joined = errors.map((error) => error?.message ?? String(error)).join("; ");
-	const combined = new WebError(`web search failed on every concurrent source (${joined})`, "WEB_ABORTED", {
-		cause: errors.at(-1),
-	}) as DegradableWebError;
-	combined.timedOut = true;
-	return markDegradable(combined);
-}
-/** Distinct whole-search budget error; unlike a source timeout it never degrades. */
-function searchBudgetExceeded(maxMs: number): WebError {
-	const error = new WebError(
-		`web search exceeded its total budget of ${formatSpan(maxMs)}`,
-		"WEB_ABORTED",
-	) as DegradableWebError;
-	error.budgetExceeded = true;
-	return error;
-}
-/** The MCP tool name Exa exposes for web search. */
-const MCP_TOOL_WEB_SEARCH = "web_search_exa"; //#endregion
-//#region lib/types/backends.js
-/**
- * One backend's self-contained spec: REST request builder, response mapper,
- * error extractor, and the anonymous MCP handshake (initialize id + tool
- * arguments). The shared provider and the shared helpers consume it; the spec
- * owns nothing runtime.
- */
-const EXA_SPEC: BackendSpec = {
-	name: "exa",
-	providerName: "Exa",
-	mcpTool: MCP_TOOL_WEB_SEARCH,
-	mcpArguments: (request, opts) => ({
-		query: request.query,
-		numResults: clampRange(request.maxResults, opts.numResults, 1, 10),
-	}),
-	mcpPayload: (text) => ({ sources: parseMcpResults(text), truncated: false }),
-	mcpPostInitialize: false,
-	buildRequest: (request, opts) => {
-		const numResults = clampRange(request.maxResults, opts.numResults, 1, 10);
-		const body: JsonObject = {
-			query: request.query,
-			numResults,
-			contents: { text: { maxCharacters: REQUEST_SNIPPET_CHARACTERS } },
-		};
-		if (opts.searchType !== DEFAULT_SEARCH_TYPE) body.type = opts.searchType;
-		return {
-			method: "POST",
-			url: `${opts.baseURL}/search`,
-			keyHeader: "x-api-key",
-			body,
-			headers: { "content-type": "application/json", accept: "application/json" },
-		};
-	},
-	mapResponse: (response) => mapExaRestResponse(response),
-	errorMessage: exaErrorMessage,
-};
-const PARALLEL_SPEC: BackendSpec = {
-	name: "parallel",
-	providerName: "Parallel",
-	mcpTool: "web_search",
-	mcpArguments: (request, _opts, sessionId) => ({
-		search_queries: [request.query],
-		objective: request.query,
-		session_id: sessionId,
-	}),
-	mcpPayload: (text) => {
-		if (!text) return { sources: [], truncated: false };
-		// A payload that is not the V1SearchResponse JSON is a contract error:
-		// it surfaces as WEB_PROVIDER_ERROR and never degrades the chain.
-		try {
-			return mapParallelRestResponse(JSON.parse(text));
-		} catch (error) {
-			if (error instanceof WebError) throw error;
-			throw new WebError(
-				`Parallel anonymous MCP returned an unprocessable payload: ${String(error)}`,
-				"WEB_PROVIDER_ERROR",
-				{ cause: error },
-			);
-		}
-	},
-	mcpPostInitialize: true,
-	buildRequest: (request, opts) => {
-		const maxResults = clampRange(request.maxResults, opts.numResults, 1, 20);
-		const body: JsonObject = {
-			search_queries: [request.query],
-			objective: request.query,
-			mode: opts.mode,
-			advanced_settings: {
-				max_results: maxResults,
-				excerpt_settings: { max_chars_per_result: REQUEST_SNIPPET_CHARACTERS },
-			},
-		};
-		return {
-			method: "POST",
-			url: `${opts.baseURL}/v1/search`,
-			keyHeader: "x-api-key",
-			body,
-			headers: { "content-type": "application/json", accept: "application/json" },
-		};
-	},
-	mapResponse: (response) => mapParallelRestResponse(response),
-	errorMessage: parallelErrorMessage,
-};
-function exaErrorMessage(parsed: JsonObject): string | undefined {
-	if (parsed == null) return void 0;
-	const error = parsed.error;
-	if (typeof error === "string" && error.length > 0) return error;
-	if (error != null && typeof error === "object") {
-		if (typeof error.message === "string" && error.message.length > 0) return error.message;
-		if (typeof error.type === "string" && error.type.length > 0) return error.type;
-	}
-	if (typeof parsed.message === "string" && parsed.message.length > 0) return parsed.message;
-	return void 0;
-}
-function parallelErrorMessage(parsed: JsonObject): string | undefined {
-	if (parsed == null) return void 0;
-	const error = parsed.error;
-	if (typeof error === "string" && error.length > 0) return error;
-	if (error != null && typeof error === "object") {
-		if (typeof error.message === "string" && error.message.length > 0) return error.message;
-	}
-	return void 0;
-}
-/** Map one Exa `/search` response to a normalized search result. */
-function mapExaRestResponse(response: JsonObject): WebSearchResult {
-	if (!Array.isArray(response.results)) throw new WebError("Exa returned no results[] array", "WEB_PROVIDER_ERROR");
-	const seen = new Set();
-	const sources = [];
-	for (const item of response.results) {
-		if (
-			item == null ||
-			typeof item !== "object" ||
-			typeof item.url !== "string" ||
-			item.url.length === 0 ||
-			seen.has(item.url)
-		)
-			continue;
-		seen.add(item.url);
-		sources.push({
-			url: item.url,
-			...(typeof item.title === "string" && item.title.length > 0 ? { title: item.title } : {}),
-			...exaSnippetOf(item),
-			...(typeof item.publishedDate === "string" && item.publishedDate.length > 0
-				? { publishedAt: item.publishedDate }
-				: {}),
-		});
-	}
-	return { sources, truncated: false };
-}
-function exaSnippetOf(item: JsonObject): { snippet?: string } {
-	let snippet = "";
-	if (typeof item.text === "string") snippet = item.text;
-	else if (typeof item.summary === "string") snippet = item.summary;
-	else if (Array.isArray(item.highlights))
-		snippet = item.highlights.filter((part) => typeof part === "string").join(" … ");
-	snippet = snippet.trim().slice(0, SNIPPET_MAX_CHARACTERS);
-	return snippet.length > 0 ? { snippet } : {};
-}
-/**
- * Parse the `web_search_exa` text payload into normalized sources. The tool
- * emits one block per result starting on a `Title:` line — split on `Title:`
- * alone so markdown `---` separators inside a block must not break it.
- */
-function parseMcpResults(text: string): WebSearchSource[] {
-	const seen = new Set();
-	const sources: WebSearchSource[] = [];
-	const blocks: McpResultBlock[] = [];
-	let block: McpResultBlock | null = null;
-	for (const raw of text.split(/\r?\n/u)) {
-		if (/^Title:\s*/u.test(raw)) {
-			if (block !== null) blocks.push(block);
-			block = { title: raw.replace(/^Title:\s*/u, "").trim() };
-			continue;
-		}
-		if (block === null) continue;
-		const urlMatch = /^URL:\s*(\S+)/u.exec(raw);
-		if (urlMatch !== null) {
-			block.url = urlMatch[1];
-			continue;
-		}
-		const pubMatch = /^Published:\s*(.+)$/u.exec(raw);
-		if (pubMatch !== null) {
-			const value = pubMatch[1].trim();
-			if (value.length > 0 && value !== "N/A") block.publishedAt = value;
-			continue;
-		}
-		if (/^Author:\s*/u.test(raw)) continue;
-		if (/^Highlights:\s*$/u.test(raw)) {
-			block.highlights = [];
-			continue;
-		}
-		if (Array.isArray(block.highlights)) block.highlights.push(raw);
-	}
-	if (block !== null) blocks.push(block);
-	for (const entry of blocks) {
-		if (entry.url == null || seen.has(entry.url)) continue;
-		seen.add(entry.url);
-		const snippet = Array.isArray(entry.highlights)
-			? entry.highlights.join("\n").trim().slice(0, SNIPPET_MAX_CHARACTERS)
-			: "";
-		sources.push({
-			url: entry.url,
-			...(entry.title != null && entry.title.length > 0 ? { title: entry.title } : {}),
-			...(snippet.length > 0 ? { snippet } : {}),
-			...(entry.publishedAt != null ? { publishedAt: entry.publishedAt } : {}),
-		});
-	}
-	return sources;
-}
-/** Map a Parallel V1SearchResponse (REST or parsed MCP JSON) to a normalized result. */
-function mapParallelRestResponse(response: JsonObject): WebSearchResult {
-	if (!Array.isArray(response.results))
-		throw new WebError("Parallel returned no results[] array", "WEB_PROVIDER_ERROR");
-	const seen = new Set();
-	const sources = [];
-	for (const item of response.results) {
-		if (
-			item == null ||
-			typeof item !== "object" ||
-			typeof item.url !== "string" ||
-			item.url.length === 0 ||
-			seen.has(item.url)
-		)
-			continue;
-		seen.add(item.url);
-		const snippets: string[] = Array.isArray(item.excerpts)
-			? item.excerpts.filter((part: unknown): part is string => typeof part === "string")
-			: [];
-		const snippet = snippets.join(" … ").trim().slice(0, SNIPPET_MAX_CHARACTERS);
-		sources.push({
-			url: item.url,
-			...(typeof item.title === "string" && item.title.length > 0 ? { title: item.title } : {}),
-			...(snippet.length > 0 ? { snippet } : {}),
-			...(typeof item.publish_date === "string" && item.publish_date.length > 0
-				? { publishedAt: item.publish_date }
-				: {}),
-		});
-	}
-	return { sources, truncated: false };
-}
-//#endregion
 //#region lib/types/config.js
 /**
  * The 0.6.0 config model (ADR-0004 D1): a flat strategy envelope over an
@@ -1012,7 +164,7 @@ const ProviderSchema = z.object({
 	numResults: z.number().step(1).min(1).max(20).default(DEFAULT_NUM_RESULTS),
 	params: z.dict(z.any()).default({}),
 });
-const BUILTIN_PROVIDERS = [
+const BUILTIN_PROVIDERS: ProviderConfig[] = [
 	{
 		id: "exa",
 		name: "Exa",
@@ -1065,7 +217,7 @@ const BUILTIN_PROVIDERS = [
  * volatile as a whole object for the same reason (the card writes both keys at
  * once).
  */
-const Config: ConfigSchema = z.object({
+const Config = z.object({
 	enabled: z.boolean().default(false).volatile(),
 	defaultProvider: z.string().default(DEFAULT_PREFERRED).volatile(),
 	concurrency: z.number().step(1).min(1).max(8).default(1).volatile(),
@@ -1255,7 +407,6 @@ function synthesizeLegacyProviders(ctx: Context, section: LiveSection): Provider
  * tier flags are effective (a free tier whose spec cannot serve anonymous MCP
  * is forced off), and every key keeps its two fallback switches.
  */
-const BACKEND_SPECS: Partial<Record<string, BackendSpec>> = { exa: EXA_SPEC, parallel: PARALLEL_SPEC };
 /** Project one raw providers[] entry into the runtime shape the engine consumes. */
 function projectProvider(ctx: Context, entry: ProviderConfig, index: number): ResolvedProvider | undefined {
 	const id = normalizeProviderId(entry.id);
@@ -1310,7 +461,7 @@ function projectProvider(ctx: Context, entry: ProviderConfig, index: number): Re
 			: id === "parallel"
 				? DEFAULT_PARALLEL_NUM_RESULTS
 				: DEFAULT_NUM_RESULTS,
-		params: cloneParams(entry.params) as Record<string, any>,
+		params: cloneParams(entry.params) as Record<string, JsonValue>,
 	};
 }
 /**
@@ -1324,8 +475,8 @@ function hasPristineProviders(providers: unknown): boolean {
 	if (providers === void 0) return true;
 	if (!Array.isArray(providers) || providers.length !== BUILTIN_PROVIDERS.length) return false;
 	for (let index = 0; index < providers.length; index++) {
-		const left = providers[index] as Record<string, any>;
-		const right = BUILTIN_PROVIDERS[index] as Record<string, any>;
+		const left = providers[index] as Record<string, unknown>;
+		const right = BUILTIN_PROVIDERS[index] as Record<string, unknown>;
 		if (left == null || typeof left !== "object" || right == null || typeof right !== "object") return false;
 		const leftKeys = Object.keys(left);
 		const rightKeys = Object.keys(right);
@@ -1445,54 +596,19 @@ class UmWebSearchProvider implements WebSearchProvider {
 	sourceTimeoutMs: number | undefined = void 0;
 	softDeadlineMs: number | undefined = void 0;
 	searchBudgetMs: number | undefined = void 0;
-	/** One pinned undici Agent per upstream origin, closed with the plugin fiber. */
-	private dispatchers = new Map<string, CachedDispatcher>();
-	private transport: OwnedFetch;
+	/** Transport owns one pinned undici Agent per upstream origin. */
+	private transport: PinnedTransport;
 	constructor(resolveOptions: () => ResolvedOptions, transport: OwnedFetch = defaultOwnedFetch) {
 		this.resolveOptions = resolveOptions;
-		this.transport = transport;
+		this.transport = new PinnedTransport(transport);
 	}
-	/** Return a reusable Agent whose lookup can only return the preflight address. */
-	private dispatcherFor(endpoint: PinnedEndpoint): Agent {
-		const origin = new URL(endpoint.url).origin;
-		const cached = this.dispatchers.get(origin);
-		if (cached !== void 0) return cached.dispatcher;
-		const lookupPinned = (
-			_hostname: string,
-			options: { all?: boolean },
-			callback: (
-				error: NodeJS.ErrnoException | null,
-				address: string | Array<{ address: string; family: number }>,
-				family?: number,
-			) => void,
-		): void => {
-			if (options?.all === true) callback(null, [{ address: endpoint.address, family: endpoint.family }]);
-			else callback(null, endpoint.address, endpoint.family);
-		};
-		const dispatcher = new Agent({
-			connect: {
-				lookup: lookupPinned,
-				...(new URL(endpoint.url).protocol === "https:" ? { servername: endpoint.hostname } : {}),
-			},
-		});
-		this.dispatchers.set(origin, { dispatcher, endpoint });
-		return dispatcher;
-	}
-	/** Keep standard fetch/Response semantics while supplying only this request's dispatcher. */
+	/** Keep standard fetch/Response semantics through the pinned transport. */
 	private pinnedFetch(endpoint: PinnedEndpoint, init: RequestInit, requestUrl = endpoint.url): Promise<Response> {
-		const route = proxyRouteFor(new URL(requestUrl));
-		// A proxied route is already owned by DSH's process-wide policy. Its
-		// dispatcher resolves the proxy (and therefore trusts the proxy's DNS);
-		// it must not be closed by this plugin. Direct routes use the endpoint-
-		// pinned Agent above, so the upstream hostname is never resolved again.
-		const dispatcher = route.proxied ? route.dispatcher : this.dispatcherFor(endpoint);
-		return this.transport(requestUrl, { ...init, dispatcher });
+		return this.transport.fetch(endpoint, init, requestUrl);
 	}
 	/** Close all owned Agents when the plugin fiber unloads. */
 	async close(): Promise<void> {
-		const dispatchers = [...this.dispatchers.values()].map(({ dispatcher }) => dispatcher);
-		this.dispatchers.clear();
-		await Promise.allSettled(dispatchers.map((dispatcher) => dispatcher.close()));
+		await this.transport.close();
 	}
 	/** The enabled providers in execution order (defaultProvider first, array order after). */
 	orderedProviders(opts: ResolvedOptions): ResolvedProvider[] {
@@ -1508,9 +624,13 @@ class UmWebSearchProvider implements WebSearchProvider {
 		// CREDENTIAL_MISSING rather than a TypeError.
 		const named = isValidApiKeyEnv(ref) ? credentialRef(ref) : ref;
 		const credentials = ctx.get("credentials");
-		if (credentials !== void 0) return (await credentials.resolve(named as CredentialRef))?.value;
-		const ambient = launchEnvironmentOf(ctx).get(named);
-		return ambient !== void 0 && ambient.value.length > 0 ? ambient.value : void 0;
+		const value =
+			credentials !== void 0
+				? (await credentials.resolve(named as CredentialRef))?.value
+				: launchEnvironmentOf(ctx).get(named)?.value;
+		if (value === undefined) return void 0;
+		const normalized = normalizeApiKey(value);
+		return normalized.ok ? normalized.value : void 0;
 	}
 	/** Resolve `ref`, falling back to its legacy alias once (and copy-migrating it). */
 	async resolveCredentialWithLegacy(ctx: Context, ref: string, legacyRef?: string): Promise<string | undefined> {
@@ -1655,15 +775,14 @@ class UmWebSearchProvider implements WebSearchProvider {
 			this.reprimeRequested = true;
 			return this.primeInFlight;
 		}
-		const pass = this.probeCredentials().finally(() => {
-			if (this.primeInFlight !== pass) return;
-			this.primeInFlight = void 0;
-			if (this.reprimeRequested !== true) return;
-			this.reprimeRequested = false;
-			// Fire-and-forget: the callers that asked for the re-probe already hold
-			// the previous pass's promise, and letting it reject here would surface
-			// as an unhandled rejection.
-			void this.prime().catch(() => {});
+		const drain = async (): Promise<void> => {
+			do {
+				this.reprimeRequested = false;
+				await this.probeCredentials();
+			} while (this.reprimeRequested);
+		};
+		const pass = drain().finally(() => {
+			if (this.primeInFlight === pass) this.primeInFlight = void 0;
 		});
 		this.primeInFlight = pass;
 		return pass;
@@ -1840,7 +959,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 			// NOT unref'd: unref lets the process exit while a search is still
 			// waiting, which turns a slow source into a truncated run instead of a
 			// completed one.
-			const finish = (fn: (value?: any) => void, value: any): void => {
+			const finish = <T>(fn: (value: T) => void, value: T): void => {
 				if (finished) return;
 				finished = true;
 				clearTimeout(deadline);
@@ -1997,12 +1116,18 @@ class UmWebSearchProvider implements WebSearchProvider {
 			(value): value is AbortSignal => value !== void 0,
 		);
 		const composed = transportSignals.length === 1 ? transportSignals[0] : AbortSignal.any(transportSignals);
-		const work =
-			attempt.tier === "free"
-				? this.searchAnonymous(opts, provider, request, composed)
-				: provider.isDeepSeek === true
-					? this.searchDeepseek(opts, provider, attempt.key, request, composed)
-					: this.searchPaidRest(opts, provider, attempt.key, request, composed);
+		let work: Promise<WebSearchResult>;
+		if (attempt.tier === "free") {
+			work = this.searchAnonymous(opts, provider, request, composed);
+		} else {
+			const paidKey = attempt.key;
+			if (paidKey === void 0)
+				throw new WebError("web search paid attempt has no API key", "WEB_PROVIDER_CREDENTIAL_MISSING");
+			work =
+				provider.isDeepSeek === true
+					? this.searchDeepseek(opts, provider, paidKey, request, composed)
+					: this.searchPaidRest(opts, provider, paidKey, request, composed);
+		}
 		// The abandoned attempt keeps running (its result is discarded), so its
 		// rejection must be consumed or it surfaces as an unhandled rejection.
 		work.catch(() => {});
@@ -2099,8 +1224,10 @@ class UmWebSearchProvider implements WebSearchProvider {
 		throwIfSearchAborted(signal);
 		const endpoint = await assertEndpoint(provider.paid.baseURL, spec.providerName, {
 			requireHttps: true,
-			resolve: endpointResolverFor(opts, provider.paid.baseURL),
+			resolve: endpointResolverFor(opts),
+			signal,
 		});
+		throwIfSearchAborted(signal);
 		const req = spec.buildRequest(request, {
 			...provider.params,
 			baseURL: endpoint.url,
@@ -2125,10 +1252,11 @@ class UmWebSearchProvider implements WebSearchProvider {
 				cause: error,
 			});
 		}
+		throwIfSearchAborted(signal);
 		if (!response.ok) {
 			let message = `${spec.providerName} API error (HTTP ${response.status})`;
 			try {
-				const detail = spec.errorMessage((await response.json()) as JsonObject);
+				const detail = spec.errorMessage(await readResponseJson<JsonObject>(response, spec.providerName, signal));
 				if (detail !== void 0 && detail.length > 0) message = detail;
 			} catch (error: unknown) {
 				if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
@@ -2138,7 +1266,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 			throw error;
 		}
 		try {
-			return spec.mapResponse((await response.json()) as JsonObject);
+			return spec.mapResponse(await readResponseJson<JsonObject>(response, spec.providerName, signal));
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			if (error instanceof WebError) throw error;
@@ -2163,8 +1291,10 @@ class UmWebSearchProvider implements WebSearchProvider {
 		const spec = provider.spec as BackendSpec;
 		throwIfSearchAborted(signal);
 		const endpoint = await assertEndpoint(provider.free.baseURL, spec.providerName, {
-			resolve: endpointResolverFor(opts, provider.free.baseURL),
+			resolve: endpointResolverFor(opts),
+			signal,
 		});
+		throwIfSearchAborted(signal);
 		const headers = {
 			"content-type": "application/json",
 			accept: "application/json, text/event-stream",
@@ -2196,6 +1326,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 				{ cause: error },
 			);
 		}
+		throwIfSearchAborted(signal);
 		if (!response.ok)
 			throw markDegradable(
 				new WebError(
@@ -2225,7 +1356,8 @@ class UmWebSearchProvider implements WebSearchProvider {
 					body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
 					...(signal !== void 0 ? { signal } : {}),
 				});
-				if (typeof notificationResponse.text === "function") await notificationResponse.text();
+				throwIfSearchAborted(signal);
+				await readResponseText(notificationResponse, `${spec.providerName} anonymous MCP`, signal);
 			} catch (error: unknown) {
 				if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			}
@@ -2253,6 +1385,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 				cause: error,
 			});
 		}
+		throwIfSearchAborted(signal);
 		if (!toolResponse.ok)
 			throw markDegradable(
 				new WebError(
@@ -2289,8 +1422,10 @@ class UmWebSearchProvider implements WebSearchProvider {
 	): Promise<WebSearchResult> {
 		const endpoint = await assertEndpoint(provider.paid.baseURL, provider.name, {
 			requireHttps: true,
-			resolve: endpointResolverFor(opts, provider.paid.baseURL),
+			resolve: endpointResolverFor(opts),
+			signal,
 		});
+		throwIfSearchAborted(signal);
 		const apiKey = await this.apiKey(opts, provider, key, signal);
 		throwIfSearchAborted(signal);
 		const params = provider.params;
@@ -2332,15 +1467,16 @@ class UmWebSearchProvider implements WebSearchProvider {
 				},
 				messagesEndpoint,
 			);
+			throwIfSearchAborted(signal);
 			if (!response.ok) {
 				let message = `DeepSeek API error (HTTP ${response.status})`;
 				try {
-					const parsed = (await response.json()) as JsonObject;
+					const parsed = await readResponseJson<JsonObject>(response, provider.name, signal);
 					const detail =
 						typeof parsed.error === "string"
 							? parsed.error
-							: parsed.error != null && typeof parsed.error === "object" && typeof parsed.error.message === "string"
-								? parsed.error.message
+							: isRecord(parsed.error) && typeof parsed.error["message"] === "string"
+								? parsed.error["message"]
 								: typeof parsed.message === "string"
 									? parsed.message
 									: undefined;
@@ -2352,7 +1488,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 				if (isDegradableStatus(response.status)) markDegradable(error, response.status);
 				throw error;
 			}
-			return mapDeepSeekResponse((await response.json()) as DeepSeekResponse);
+			return mapDeepSeekResponse(await readResponseJson<DeepSeekResponse>(response, provider.name, signal));
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			if (error instanceof WebError) throw error;
@@ -2369,7 +1505,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 	 * oversized value stored by another writer must not inflate every lookup,
 	 * and two identical searches must always agree on their key.
 	 */
-	cacheFingerprint(opts, request) {
+	cacheFingerprint(opts: ResolvedOptions, request: WebSearchRequest): string {
 		const shape = opts.providers.map((provider) => [
 			provider.id,
 			provider.enabled,
@@ -2385,7 +1521,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 		]);
 		return JSON.stringify([request.query, request.maxResults ?? null, opts.defaultProvider, opts.concurrency, shape]);
 	}
-	cachePut(key, result, ttlSeconds, generation = this.cacheGeneration) {
+	cachePut(key: string, result: WebSearchResult, ttlSeconds: number, generation = this.cacheGeneration): void {
 		if (generation !== this.cacheGeneration) return;
 		// Expired entries are dead weight: drop them on write so a stale key can
 		// never evict a live one once the cap is reached.
@@ -2409,7 +1545,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 	 * USED entry instead of the least recently inserted one. Without this a hot
 	 * query inserted early is evicted while colder, newer entries survive.
 	 */
-	cacheHit(key) {
+	cacheHit(key: string): WebSearchResult | undefined {
 		const hit = this.cache.get(key);
 		if (hit === void 0) return void 0;
 		if (hit.expiresAt <= Date.now()) {
@@ -2427,66 +1563,10 @@ class UmWebSearchProvider implements WebSearchProvider {
 	}
 }
 /** The legacy reference a UM_WS_ reference migrates from (only the two defaults). */
-function legacyRefOf(ref) {
+function legacyRefOf(ref: string): string | undefined {
 	for (const [legacy, umws] of UM_WS_MIGRATION_PAIRS) if (ref === umws) return legacy;
 	return void 0;
 }
-/**
- * Detach one search result from its caller so a cached hit cannot be poisoned.
- *
- * The result shape is fixed and shallow (`{ content?, sources[], truncated }`
- * with flat source objects), so a hand-written copy replaces the JSON
- * round-trip — measured 0.29 µs vs 8.4 µs for a 10-source result (ADR-0010 D3).
- * Every mapper spreads optional fields conditionally, so `undefined` never
- * appears as an own property and the two copies are equivalent; the copy is
- * still field-by-field rather than a JSON boundary so a future field cannot be
- * silently dropped.
- */
-function cloneResult(result: WebSearchResult): WebSearchResult {
-	if (result == null || typeof result !== "object") return result;
-	const sourceResult = result as Partial<WebSearchResult>;
-	const copy: { content?: string; sources: WebSearchSource[]; truncated: boolean } = { sources: [], truncated: false };
-	if (sourceResult.content !== void 0) copy.content = sourceResult.content;
-	copy.sources = (Array.isArray(sourceResult.sources) ? sourceResult.sources : []).map((source) =>
-		source != null && typeof source === "object" ? { ...source } : source,
-	);
-	copy.truncated = sourceResult.truncated === true;
-	return copy;
-}
-/**
- * The cache-relevant projection of a provider's free-form `params` dictionary
- * (ADR-0009 D7): only scalars, in sorted key order, so the fingerprint is
- * stable across insert order and immune to oversized foreign values.
- */
-function paramsFingerprint(params) {
-	if (params == null || typeof params !== "object") return "";
-	const entries = [];
-	for (const name of Object.keys(params).sort()) {
-		const value = params[name];
-		// A nested object or array cannot reach a request builder (every builder
-		// reads named scalars), so it must not reset the cache either.
-		if (value === null || typeof value === "object") continue;
-		entries.push([name, value]);
-	}
-	return entries;
-}
-/** Deduplicate by URL across every success, in source order, capped at maxResults. */
-function mergeSources(groups, maxResults) {
-	const seen = new Set();
-	const sources = [];
-	for (const group of groups) {
-		for (const source of group.sources ?? []) {
-			if (source == null || typeof source.url !== "string" || source.url.length === 0 || seen.has(source.url)) continue;
-			seen.add(source.url);
-			sources.push(source);
-		}
-	}
-	const cap = isPositiveInteger(maxResults) ? maxResults : void 0;
-	if (cap !== void 0 && sources.length > cap) return { sources: sources.slice(0, cap), truncated: true };
-	return { sources, truncated: false };
-}
-//#endregion
-//#endregion
 //#region lib/types/credentials-migration.js
 /**
  * One-time copy migration (ADR-0004 D4): when the legacy default reference
@@ -2494,16 +1574,18 @@ function mergeSources(groups, maxResults) {
  * legacy reference is NEVER deleted — it may be a shared environment variable
  * owned by other tooling, and deleting it would be collateral damage.
  */
-async function migrateUmwsCredentials(ctx) {
+async function migrateUmwsCredentials(ctx: Context): Promise<void> {
 	const credentials = ctx.get("credentials");
 	if (credentials === void 0) return;
 	for (const [legacyRef, umwsRef] of UM_WS_MIGRATION_PAIRS) {
 		try {
 			const legacy = await credentials.resolve(credentialRef(legacyRef));
-			if (legacy === void 0 || legacy.value.length === 0) continue;
+			if (legacy === void 0) continue;
+			const normalized = normalizeApiKey(legacy.value);
+			if (!normalized.ok) continue;
 			const modern = await credentials.resolve(credentialRef(umwsRef));
 			if (modern !== void 0 && modern.value.length > 0) continue;
-			await credentials.set(credentialRef(umwsRef), legacy.value);
+			await credentials.set(credentialRef(umwsRef), normalized.value);
 		} catch {
 			// migration is best-effort: a read-only store or a transient failure
 			// must never block plugin activation
@@ -2532,6 +1614,12 @@ const inject = ["web"];
  * the constant is kept so callers and the hardcode index have one source.
  */
 const WEB_SEARCH_EXA_SETTINGS_NAMESPACE = "um-web-search";
+
+/** Read either a live schemastery reference or its plain value. */
+function readConfigValue<T>(value: T | { get(): T } | undefined): T | undefined {
+	if (isRecord(value) && typeof value.get === "function") return (value.get as () => T)();
+	return value as T | undefined;
+}
 /**
  * Read one operation's authoritative section from the live Config. Volatile
  * fields are references the Loader re-points in place on every save, so an
@@ -2540,19 +1628,20 @@ const WEB_SEARCH_EXA_SETTINGS_NAMESPACE = "um-web-search";
  * therefore read straight off the resolved config for the zero-storage
  * migration (ADR-0004 D3).
  */
-function liveSection(config) {
-	const section = {
-		enabled: config.enabled.get(),
-		defaultProvider: config.defaultProvider.get(),
-		concurrency: config.concurrency.get(),
-		cache: config.cache.get(),
-		sourceTimeoutSeconds: config.sourceTimeoutSeconds?.get?.() ?? config.sourceTimeoutSeconds,
-		searchBudgetMs: config.searchBudgetMs?.get?.() ?? config.searchBudgetMs,
-		endpointResolver: config.endpointResolver,
-		providers: config.providers.get(),
+function liveSection(config: unknown): LiveSection {
+	const entry: ConfigEntry = isRecord(config) ? config : {};
+	const section: LiveSection = {
+		enabled: readConfigValue(entry.enabled),
+		defaultProvider: readConfigValue(entry.defaultProvider),
+		concurrency: readConfigValue(entry.concurrency),
+		cache: readConfigValue(entry.cache),
+		sourceTimeoutSeconds: readConfigValue(entry.sourceTimeoutSeconds),
+		searchBudgetMs: readConfigValue(entry.searchBudgetMs),
+		endpointResolver: entry.endpointResolver,
+		providers: readConfigValue(entry.providers),
 	};
 	for (const key of LEGACY_KEYS) {
-		const value = config[key];
+		const value = entry[key];
 		if (value !== void 0) section[key] = value;
 	}
 	return section;
@@ -2564,20 +1653,15 @@ function liveSection(config) {
  * `this` null (or undefined). A fiber is recognised by carrying `runtime` or `entry`;
  * the raw config of a plugin row carries neither.
  */
-function readConfigContext(self, args) {
-	if (self != null && typeof self === "object" && (self.runtime !== void 0 || self.entry !== void 0)) return self;
+function readConfigContext(self: unknown, args: readonly unknown[]): ConfigRuntime | undefined {
+	const isFiber = (value: unknown): value is ConfigRuntime =>
+		isRecord(value) && (value.runtime !== void 0 || value.entry !== void 0);
+	if (isFiber(self)) return self;
 	const first = args[0];
-	if (
-		first != null &&
-		typeof first === "object" &&
-		!Array.isArray(first) &&
-		(first.runtime !== void 0 || first.entry !== void 0)
-	)
-		return first;
-	return void 0;
+	return isFiber(first) ? first : void 0;
 }
-function apply(ctx, config) {
-	const entry = config != null && typeof config === "object" ? config : {};
+function apply(ctx: Context, config: unknown): void {
+	const entry: ConfigEntry = isRecord(config) ? config : {};
 	// Fail loudly when the composed section passes the schema but breaks a
 	// cross-field invariant (a hand-written patch row, say): the loader's init
 	// resolution runs the schema only, and the pre-persist waterfall registered
@@ -2585,7 +1669,10 @@ function apply(ctx, config) {
 	// invalid configuration fails the load; it is never silently repaired.
 	validateConfig(liveSection(entry));
 	const umbrella = new UmWebSearchProvider(() => resolveOptions(ctx, liveSection(entry)));
-	const legacyAlias = {
+	const legacyAlias: WebSearchProvider & {
+		readonly keyPresence?: "unknown" | "yes" | "no";
+		prime(): Promise<void>;
+	} = {
 		id: EXA_PROVIDER_ID,
 		get keyPresence() {
 			return umbrella.keyPresence.get(UM_WS_EXA_API_KEY) ?? umbrella.keyPresence.get(LEGACY_EXA_API_KEY_ENV);
@@ -2596,7 +1683,7 @@ function apply(ctx, config) {
 		async prime() {
 			await umbrella.prime();
 		},
-		search(request, signal) {
+		search(request: WebSearchRequest, signal?: AbortSignal) {
 			return umbrella.search(request, signal);
 		},
 	};
@@ -2627,7 +1714,7 @@ function apply(ctx, config) {
 	// whose row they belong to.
 	ctx.on(
 		"internal/config",
-		function (...args) {
+		function (this: unknown, ...args: unknown[]) {
 			const next = args.at(-1);
 			if (typeof next !== "function") return void 0;
 			const runtime = readConfigContext(this, args)?.runtime;
@@ -2635,9 +1722,9 @@ function apply(ctx, config) {
 			// `next()` yields the candidate in BOTH conventions (it is the innermost
 			// `() => config`), so the listener never needs to know which argument
 			// carried it; the schema result is what the invariants range over.
-			const candidate = next();
+			const candidate = (next as () => unknown)();
 			if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return candidate;
-			validateConfig(liveSection(Config(candidate)));
+			validateConfig(liveSection(Config(candidate as Parameters<typeof Config>[0])));
 			return candidate;
 		},
 		{ global: true },
@@ -2649,7 +1736,7 @@ function apply(ctx, config) {
 		umbrella.invalidateCache();
 		void umbrella.prime().catch(() => {});
 	});
-	ctx.on("credentials/reference-updated", (ref) => {
+	ctx.on("credentials/reference-updated", (ref: unknown) => {
 		const changedRef = normalizeCredentialRef(ref);
 		const opts = umbrella.resolveOptions();
 		const participates = opts.providers.some((provider) =>
@@ -2672,9 +1759,21 @@ function apply(ctx, config) {
 }
 //#endregion
 export {
-	BACKEND_SPECS,
 	BUILTIN_PROVIDERS,
 	Config,
+	UmWebSearchProvider,
+	WEB_SEARCH_EXA_SETTINGS_NAMESPACE,
+	apply,
+	inject,
+	liveSection,
+	migrateUmwsCredentials,
+	name,
+	resolveOptions,
+	synthesizeLegacyProviders,
+	validateConfig,
+};
+export { BACKEND_SPECS, EXA_SPEC, PARALLEL_SPEC } from "./host/backends/index.js";
+export {
 	DEFAULT_DEEPSEEK_BASE_URL,
 	DEFAULT_DEEPSEEK_MAX_USES,
 	DEFAULT_DEEPSEEK_MODEL,
@@ -2690,25 +1789,13 @@ export {
 	DEFAULT_PREFERRED,
 	DEFAULT_SEARCH_TYPE,
 	EXA_PROVIDER_ID,
-	EXA_SPEC,
 	LEGACY_EXA_API_KEY_ENV,
 	LEGACY_PARALLEL_API_KEY_ENV,
 	MCP_PROTOCOL_VERSION,
 	MCP_TOOL_WEB_SEARCH,
-	PARALLEL_SPEC,
 	SEARCH_BASE_URL_ENV,
 	UM_PROVIDER_ID,
 	UM_WS_DEEPSEEK_API_KEY,
 	UM_WS_EXA_API_KEY,
 	UM_WS_PARALLEL_API_KEY,
-	UmWebSearchProvider,
-	WEB_SEARCH_EXA_SETTINGS_NAMESPACE,
-	apply,
-	inject,
-	liveSection,
-	migrateUmwsCredentials,
-	name,
-	resolveOptions,
-	synthesizeLegacyProviders,
-	validateConfig,
-};
+} from "./host/constants.js";

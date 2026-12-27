@@ -98,9 +98,14 @@ const withFetch = async (mock, run) => {
 	}
 };
 const testTransport = (url, init) => globalThis.fetch(url, init);
-const jsonOk = (body) => ({ ok: true, status: 200, json: async () => body });
-const jsonReject = (status, message) => ({ ok: false, status, json: async () => ({ error: { message } }) });
-const mcpResponse = (text) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => text });
+const jsonOk = (body) =>
+	new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+const jsonReject = (status, message) =>
+	new Response(JSON.stringify({ error: { message } }), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
+const mcpResponse = (text) => new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } });
 // Search tests replace global fetch, so use a deterministic public answer for
 // transport preflight instead of touching the real DNS resolver.
 const testEndpointResolver = async () => ["93.184.216.34"];
@@ -685,20 +690,10 @@ test("paid→free: server rejection degrades to free only when the last key's sw
 			calls.push(String(url));
 			if (String(url).includes("/search")) return jsonReject(401, "bad key");
 			const body = JSON.parse(init.body);
-			if (body.method === "initialize")
-				return {
-					ok: true,
-					status: 200,
-					headers: { get: () => null },
-					text: async () => '{"jsonrpc":"2.0","id":1,"result":{}}',
-				};
-			return {
-				ok: true,
-				status: 200,
-				headers: { get: () => null },
-				text: async () =>
-					'{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Title: F\\nURL: https://f.example/\\n"}]}}',
-			};
+			if (body.method === "initialize") return mcpResponse('{"jsonrpc":"2.0","id":1,"result":{}}');
+			return mcpResponse(
+				'{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Title: F\\nURL: https://f.example/\\n"}]}}',
+			);
 		},
 		() => umbrella.search({ query: "q" }),
 	);
@@ -751,7 +746,7 @@ test("free→paid: anonymous rejection degrades to paid only via a key with the 
 	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] }, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
 	const result = await withFetch(
 		async (url) => {
-			if (String(url).includes("mcp.exa.ai")) return { ok: false, status: 503, json: async () => ({}) };
+			if (String(url).includes("mcp.exa.ai")) return jsonReject(503, "");
 			return exaResults([{ url: "https://p.example/", title: "P" }]);
 		},
 		() => umbrella.search({ query: "q" }),
@@ -770,7 +765,7 @@ test("free→paid: no key carries the switch, so the failure is terminal (featur
 	await withFetch(
 		async (url) => {
 			if (String(url).includes("/search")) restCalls += 1;
-			return { ok: false, status: 503, json: async () => ({ error: { message: "mcp down" } }) };
+			return jsonReject(503, "mcp down");
 		},
 		async () => {
 			await assert.rejects(umbrella.search({ query: "x" }), /HTTP 503/u);
@@ -790,7 +785,7 @@ test("free→paid: switch on but paid tier off means NO fallback (feature 8)", a
 	await withFetch(
 		async (url) => {
 			if (String(url).includes("/search")) restCalls += 1;
-			return { ok: false, status: 503, json: async () => ({ error: { message: "mcp down" } }) };
+			return jsonReject(503, "mcp down");
 		},
 		async () => {
 			await assert.rejects(umbrella.search({ query: "x" }), /HTTP 503/u);
@@ -1423,17 +1418,13 @@ test("source timeout: a timed-out attempt degrades the chain like a cancellation
 			urls.push(String(url));
 			// The paid REST tier hangs; the anonymous MCP tier answers.
 			if (String(url).includes("api.exa.ai")) return new Promise(() => {});
-			return Promise.resolve({
-				ok: true,
-				status: 200,
-				headers: { get: () => null },
-				text: async () =>
-					JSON.stringify({
-						jsonrpc: "2.0",
-						id: 2,
-						result: { content: [{ type: "text", text: "Title: T\nURL: https://free.example/\n" }] },
-					}),
-			});
+			return mcpResponse(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: 2,
+					result: { content: [{ type: "text", text: "Title: T\nURL: https://free.example/\n" }] },
+				}),
+			);
 		},
 		() => umbrella.search({ query: "q" }),
 	);
@@ -2082,7 +2073,6 @@ test("prime: overlapping calls share one credential pass, with at most one trail
 	// key that changed mid-flight, so exactly one trailing pass is allowed — but
 	// never one pass per call.
 	await Promise.all([umbrella.prime(), umbrella.prime(), umbrella.prime(), umbrella.prime()]);
-	await new Promise((resolve) => setTimeout(resolve, 0));
 	assert.ok(resolves.length <= 4, `at most two passes of two refs (got ${resolves.length} probes)`);
 	assert.equal(
 		resolves.filter((ref) => ref === "UM_WS_KEY_A").length <= 2,
@@ -2091,6 +2081,7 @@ test("prime: overlapping calls share one credential pass, with at most one trail
 	);
 	assert.equal(umbrella.keyPresence.get("UM_WS_KEY_A"), "yes");
 	assert.equal(umbrella.keyPresence.get("UM_WS_KEY_B"), "yes");
+	assert.equal(umbrella.reprimeRequested, false, "the trailing pass is drained before prime() resolves");
 	// The trailing pass is transient: once it settles, a later prime runs normally.
 	await umbrella.prime();
 	assert.equal(umbrella.reprimeRequested, false, "no re-probe stays queued after the passes settle");
@@ -2102,7 +2093,8 @@ test("prime: a call during an in-flight pass schedules exactly one trailing pass
 	const entry = exaEntry();
 	entry.keys = [{ ref: "UM_WS_LATE_KEY", enabled: true, allowFreeToPaid: false, allowPaidToFree: false }];
 	const config = { enabled: true, providers: [entry] };
-	const { umbrella } = makeUmbrella(config, {});
+	const creds = {};
+	const { umbrella } = makeUmbrella(config, creds);
 	let release;
 	const gate = new Promise((resolve) => {
 		release = resolve;
@@ -2118,10 +2110,11 @@ test("prime: a call during an in-flight pass schedules exactly one trailing pass
 	// A second prime arrives while the first pass is parked on the gate.
 	const second = umbrella.prime();
 	assert.equal(umbrella.reprimeRequested, true, "the in-flight pass records the request");
+	creds.UM_WS_LATE_KEY = { value: "late" };
 	release();
 	await Promise.all([first, second]);
-	await new Promise((resolve) => setTimeout(resolve, 0));
 	assert.ok(passes >= 2, `the saved key is probed again by the trailing pass (passes=${passes})`);
+	assert.equal(umbrella.keyPresence.get("UM_WS_LATE_KEY"), "yes", "await prime() observes the trailing pass result");
 	assert.equal(umbrella.reprimeRequested, false, "the trailing pass consumed the request");
 });
 
@@ -2163,6 +2156,33 @@ test("deepseek: the Messages adapter maps web_search_tool_result blocks with cit
 	assert.equal(result.sources[0].title, "D");
 	assert.equal(result.sources[0].snippet, "deep snippet");
 	assert.equal(result.sources[0].publishedAt, "2025-01-01");
+});
+
+test("deepseek: result and citation snippets are capped at 800 characters", async () => {
+	const config = { enabled: true, providers: [DEEPSEEK_ENTRY()] };
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" } });
+	const result = await withFetch(
+		async () =>
+			jsonOk({
+				content: [
+					{
+						type: "web_search_tool_result",
+						content: [
+							{ type: "web_search_result", url: "https://long1.example/", snippet: "x".repeat(2000) },
+							{ type: "web_search_result", url: "https://long2.example/" },
+						],
+					},
+					{
+						type: "text",
+						text: "prose",
+						citations: [{ url: "https://long2.example/", cited_text: "y".repeat(2000) }],
+					},
+				],
+			}),
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.sources[0].snippet.length, 800);
+	assert.equal(result.sources[1].snippet.length, 800);
 });
 
 test("deepseek: the wrapper is told the apiVersion and maxTokens it requires (ADR-0009 D9)", async () => {
@@ -2237,8 +2257,7 @@ test("deepseek: HTTP statuses recovered from the message keep degradable marking
 	// 429 → degradable → the exa provider serves.
 	const result429 = await withFetch(
 		async (url) => {
-			if (String(url).includes("deepseek"))
-				return { ok: false, status: 429, json: async () => ({ error: { message: "deepseek limited" } }) };
+			if (String(url).includes("deepseek")) return jsonReject(429, "deepseek limited");
 			return exaResults([{ url: "https://e.example/" }]);
 		},
 		() => umbrella.search({ query: "q" }),
@@ -2258,7 +2277,7 @@ test("deepseek: 400 (client error) never degrades to the next provider", async (
 	await withFetch(
 		async (url) => {
 			if (String(url).includes("exa")) exaCalls += 1;
-			return { ok: false, status: 400, json: async () => ({}) };
+			return jsonReject(400, "");
 		},
 		async () => {
 			await assert.rejects(umbrella.search({ query: "q" }), /HTTP 400/u);
@@ -2313,6 +2332,27 @@ test("umws: the one-time migration copies a legacy value into the empty UM_WS_ r
 	// The legacy references are NEVER deleted (collateral damage is forbidden).
 	assert.equal(creds.EXA_API_KEY.value, "legacy-key");
 	assert.equal(creds.PARALLEL_API_KEY.value, "legacy-parallel");
+});
+
+test("umws: the one-time migration normalizes padded values and skips unusable ones", async () => {
+	const creds = {
+		EXA_API_KEY: { value: "  padded-legacy-key  " },
+		PARALLEL_API_KEY: { value: "bad\r\nkey" },
+	};
+	const ctx = {
+		get: (name) =>
+			name === "credentials"
+				? {
+						resolve: async (ref) => creds[ref] ?? void 0,
+						set: async (ref, value) => {
+							creds[ref] = { value };
+						},
+					}
+				: void 0,
+	};
+	await pkg.migrateUmwsCredentials(ctx);
+	assert.equal(creds[pkg.UM_WS_EXA_API_KEY].value, "padded-legacy-key");
+	assert.equal(creds[pkg.UM_WS_PARALLEL_API_KEY], undefined, "unusable legacy value is not copied");
 });
 
 test("umws: a filled UM_WS_ ref is never overwritten", async () => {

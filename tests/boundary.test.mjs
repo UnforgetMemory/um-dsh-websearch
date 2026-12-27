@@ -86,11 +86,13 @@ const withFetch = async (mock, run) => {
 	}
 };
 const testTransport = (url, init) => globalThis.fetch(url, init);
-const ok = (body) => ({ ok: true, status: 200, json: async () => body });
-const reject = (status, message) => ({ ok: false, status, json: async () => ({ error: { message } }) });
+const jsonResponse = (body, status = 200) =>
+	new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const ok = (body) => jsonResponse(body);
+const reject = (status, message) => jsonResponse({ error: { message } }, status);
 const exaOk = (urls) => ok({ results: urls.map((url) => ({ url })) });
 const parallelOk = (urls) => ok({ results: urls.map((url) => ({ url, excerpts: ["s"] })) });
-const mcpOk = (payload) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => payload });
+const mcpOk = (payload) => new Response(payload, { status: 200, headers: { "content-type": "text/event-stream" } });
 const initOk = () => mcpOk('{"jsonrpc":"2.0","id":1,"result":{}}');
 const toolOk = (text) =>
 	mcpOk(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text }] } }));
@@ -240,6 +242,18 @@ test("boundary: unsafe endpoint schemes and literal private addresses are unavai
 		"http://public.example/search",
 		"https://169.254.169.254/latest",
 		"http://[::ffff:127.0.0.1]:8080/search",
+		"http://[ff02::1]/search",
+		"https://[::7f00:1]/search",
+		"https://[64:ff9b::7f00:1]/search",
+		"https://[2002:7f00:1::]/search",
+		"https://[fec0::1]/search",
+		"https://[2001:db8::1]/search",
+		"https://[fe80::1]/search",
+		"https://[fc00::1]/search",
+		"https://[100::1]/search",
+		"https://user:pass@public.example/search",
+		"https://public.example/search?x=1",
+		"https://public.example/search#frag",
 	]) {
 		const { umbrella } = makeUmbrella({
 			enabled: true,
@@ -247,6 +261,14 @@ test("boundary: unsafe endpoint schemes and literal private addresses are unavai
 		});
 		assert.equal(umbrella.available(), false, `blocked endpoint: ${baseURL}`);
 	}
+});
+
+test("boundary: public IPv6 literal endpoints remain usable", () => {
+	const { umbrella } = makeUmbrella({
+		enabled: true,
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://[2606:4700:4700::1111]/search" } })],
+	});
+	assert.equal(umbrella.available(), true);
 });
 
 test("boundary: DNS policy is injectable and blocks private resolutions without touching the network", async () => {
@@ -270,16 +292,103 @@ test("boundary: DNS policy is injectable and blocks private resolutions without 
 	assert.deepEqual(resolvedHosts, ["public.example"]);
 });
 
-test("boundary: pinned dispatcher reuses one fixed lookup address per origin", async () => {
-	const resolverAddresses = ["93.184.216.34", "93.184.216.35"];
-	let resolverCalls = 0;
+test("boundary: a source timeout during DNS preflight prevents any later fetch", async () => {
+	let releaseLookup;
+	let lookupStarted;
+	const started = new Promise((resolve) => {
+		lookupStarted = resolve;
+	});
+	const config = {
+		enabled: true,
+		endpointResolver: () =>
+			new Promise((resolve) => {
+				lookupStarted();
+				releaseLookup = resolve;
+			}),
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+	};
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	umbrella.sourceTimeoutMs = 20;
+	let fetches = 0;
+	const pending = withFetch(
+		async () => {
+			fetches += 1;
+			return exaOk([]);
+		},
+		() =>
+			umbrella.search({ query: "q" }).then(
+				() => null,
+				(error) => error,
+			),
+	);
+	await started;
+	const error = await pending;
+	assert.equal(error?.code, "WEB_ABORTED");
+	assert.match(error.message, /did not answer within/u);
+	releaseLookup(["93.184.216.34"]);
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	assert.equal(fetches, 0, "a late DNS answer must not start a cancelled request");
+});
+
+test("boundary: caller cancellation during DNS preflight prevents any later fetch", async () => {
+	let releaseLookup;
+	let lookupStarted;
+	const started = new Promise((resolve) => {
+		lookupStarted = resolve;
+	});
+	const config = {
+		enabled: true,
+		endpointResolver: () =>
+			new Promise((resolve) => {
+				lookupStarted();
+				releaseLookup = resolve;
+			}),
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+	};
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	const controller = new AbortController();
+	let fetches = 0;
+	const pending = withFetch(
+		async () => {
+			fetches += 1;
+			return exaOk([]);
+		},
+		() =>
+			umbrella.search({ query: "q" }, controller.signal).then(
+				() => null,
+				(error) => error,
+			),
+	);
+	await started;
+	controller.abort();
+	const error = await pending;
+	assert.equal(error?.code, "WEB_ABORTED");
+	releaseLookup(["93.184.216.34"]);
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	assert.equal(fetches, 0, "a late DNS answer must not start a cancelled request");
+});
+
+test("boundary: oversized provider response bodies are rejected instead of buffered without bound", async () => {
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, providers: [exaEntry({ paid: { enabled: true, baseURL: "https://api.exa.ai" } })] },
+		{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+	);
+	const oversized = JSON.stringify({
+		results: [{ url: "https://big.example/", text: "x".repeat(2 * 1024 * 1024 + 100) }],
+	});
+	const error = await withFetch(
+		async () => new Response(oversized, { status: 200, headers: { "content-type": "application/json" } }),
+		() => settle(umbrella.search({ query: "q" })),
+	);
+	assert.ok(error !== null);
+	assert.match(error.message, /exceeds 2097152 bytes/u);
+});
+
+test("boundary: pinned dispatcher reuses one fixed lookup address while DNS is stable", async () => {
 	const dispatchers = [];
 	const config = {
 		enabled: true,
-		endpointResolver: async (hostname) => {
-			assert.equal(hostname, "public.example");
-			return [resolverAddresses[Math.min(resolverCalls++, resolverAddresses.length - 1)]];
-		},
+		endpointResolver: async () => ["93.184.216.34"],
 		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
 	};
 	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
@@ -293,21 +402,108 @@ test("boundary: pinned dispatcher reuses one fixed lookup address per origin", a
 			await umbrella.search({ query: "two" });
 		},
 	);
-	assert.equal(resolverCalls, 2, "endpoint preflight runs for each operation");
 	assert.equal(dispatchers.length, 2);
-	assert.equal(dispatchers[0], dispatchers[1], "one Agent is reused for the origin");
+	assert.equal(dispatchers[0], dispatchers[1], "one Agent is reused while the address is unchanged");
 	const optionsSymbol = Object.getOwnPropertySymbols(dispatchers[0]).find((symbol) => symbol.description === "options");
 	assert.ok(optionsSymbol, "undici Agent exposes its connection options for the spy");
 	const lookup = dispatchers[0][optionsSymbol].connect.lookup;
 	await new Promise((resolve, reject) =>
 		lookup("public.example", {}, (error, address, family) => {
 			if (error) return reject(error);
-			assert.equal(address, resolverAddresses[0]);
+			assert.equal(address, "93.184.216.34");
 			assert.equal(family, 4);
 			resolve();
 		}),
 	);
 	await umbrella.close();
+});
+
+test("boundary: pinned dispatcher rotates its Agent when DNS returns a new address", async () => {
+	const resolverAddresses = ["93.184.216.34", "93.184.216.35"];
+	let resolverCalls = 0;
+	const dispatchers = [];
+	const config = {
+		enabled: true,
+		endpointResolver: async (hostname) => {
+			assert.equal(hostname, "public.example");
+			return [resolverAddresses[Math.min(resolverCalls++, resolverAddresses.length - 1)]];
+		},
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+	};
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	let closed = 0;
+	await withFetch(
+		async (_url, init) => {
+			dispatchers.push(init.dispatcher);
+			if (dispatchers.length === 1) {
+				const originalClose = dispatchers[0].close.bind(dispatchers[0]);
+				dispatchers[0].close = async (...args) => {
+					if (args.length === 0) closed += 1;
+					return originalClose(...args);
+				};
+			}
+			return exaOk([]);
+		},
+		async () => {
+			await umbrella.search({ query: "one" });
+			await umbrella.search({ query: "two" });
+		},
+	);
+	assert.equal(resolverCalls, 2, "endpoint preflight runs for each operation");
+	assert.equal(dispatchers.length, 2);
+	assert.notEqual(dispatchers[0], dispatchers[1], "a changed DNS address must replace the pinned Agent");
+	assert.equal(closed, 1, "the replaced Agent is closed");
+	for (let index = 0; index < dispatchers.length; index++) {
+		const optionsSymbol = Object.getOwnPropertySymbols(dispatchers[index]).find(
+			(symbol) => symbol.description === "options",
+		);
+		assert.ok(optionsSymbol, "undici Agent exposes its connection options for the spy");
+		const lookup = dispatchers[index][optionsSymbol].connect.lookup;
+		await new Promise((resolve, reject) =>
+			lookup("public.example", {}, (error, address, family) => {
+				if (error) return reject(error);
+				assert.equal(address, resolverAddresses[index]);
+				assert.equal(family, 4);
+				resolve();
+			}),
+		);
+	}
+	await umbrella.close();
+});
+
+test("boundary: close awaits a rotated Agent's delayed close", async () => {
+	const { PinnedTransport } = await import("../lib/host/transport.js");
+	let releaseClose;
+	const closeGate = new Promise((resolve) => {
+		releaseClose = resolve;
+	});
+	let closed = 0;
+	const dispatchers = [];
+	const transport = new PinnedTransport(async (_url, init) => {
+		dispatchers.push(init.dispatcher);
+		return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+	});
+	const endpoint = (address) => ({ url: "https://public.example", hostname: "public.example", address, family: 4 });
+	await transport.fetch(endpoint("93.184.216.34"), {});
+	const originalClose = dispatchers[0].close.bind(dispatchers[0]);
+	dispatchers[0].close = async (...args) => {
+		if (args.length === 0) {
+			closed += 1;
+			await closeGate;
+		}
+		return originalClose(...args);
+	};
+	await transport.fetch(endpoint("93.184.216.35"), {});
+	let settled = false;
+	const closing = transport.close().then(() => {
+		settled = true;
+	});
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(settled, false, "close waits for the retired Agent");
+	releaseClose();
+	await closing;
+	assert.equal(settled, true);
+	assert.equal(closed, 1);
 });
 
 test("boundary: proxied route keeps DSH dispatcher instead of direct pin", async () => {
@@ -626,7 +822,7 @@ test("anonymous MCP: a client status never degrades, whatever the response carri
 				parallelTouched = true;
 				return parallelOk(["https://p.example/"]);
 			}
-			return { ok: false, status: 404, json: async () => ({ error: "not found" }), text: async () => "" };
+			return reject(404, "not found");
 		},
 		() =>
 			umbrella.search({ query: "q" }).then(
@@ -854,6 +1050,99 @@ test("deepseek: no web_search_tool_result block never degrades", async () => {
 	assert.equal(exaCalls, 0);
 });
 
+test("deepseek: a tool-result error object is surfaced instead of an empty success", async () => {
+	const config = { enabled: true, providers: [deepseekEntry()] };
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" } });
+	await withFetch(
+		async () =>
+			ok({
+				content: [
+					{
+						type: "web_search_tool_result",
+						content: {
+							type: "web_search_tool_result_error",
+							error_code: "max_uses_exceeded",
+							error_message: "search quota exhausted",
+						},
+					},
+				],
+			}),
+		async () => {
+			await assert.rejects(umbrella.search({ query: "q" }), /max_uses_exceeded.*search quota exhausted/u);
+		},
+	);
+});
+
+test("deepseek: quota tool errors degrade while malformed tool results stay terminal", async () => {
+	const quotaConfig = { enabled: true, defaultProvider: "deepseek", providers: [deepseekEntry(), exaEntry()] };
+	const quota = makeUmbrella(quotaConfig, {
+		[pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" },
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+	});
+	const result = await withFetch(
+		async (url) => {
+			if (String(url).includes("deepseek"))
+				return ok({
+					content: [
+						{
+							type: "web_search_tool_result",
+							content: { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" },
+						},
+					],
+				});
+			return exaOk(["https://fallback.example/"]);
+		},
+		() => quota.umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.sources[0].url, "https://fallback.example/");
+
+	const malformedConfig = {
+		enabled: true,
+		defaultProvider: "deepseek",
+		providers: [deepseekEntry(), exaEntry()],
+	};
+	const malformed = makeUmbrella(malformedConfig, {
+		[pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" },
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+	});
+	let exaCalls = 0;
+	await withFetch(
+		async (url) => {
+			if (String(url).includes("exa")) exaCalls += 1;
+			return ok({
+				content: [
+					{
+						type: "web_search_tool_result",
+						content: { type: "web_search_tool_result_error", error_code: "invalid_tool_input" },
+					},
+				],
+			});
+		},
+		async () => {
+			await assert.rejects(malformed.umbrella.search({ query: "q" }), /invalid_tool_input/u);
+		},
+	);
+	assert.equal(exaCalls, 0);
+});
+
+test("deepseek: an empty tool-result array is a successful empty result", async () => {
+	const config = { enabled: true, defaultProvider: "deepseek", providers: [deepseekEntry(), exaEntry()] };
+	const { umbrella } = makeUmbrella(config, {
+		[pkg.UM_WS_DEEPSEEK_API_KEY]: { value: "dk" },
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+	});
+	let exaCalls = 0;
+	const result = await withFetch(
+		async (url) => {
+			if (String(url).includes("exa")) exaCalls += 1;
+			return ok({ content: [{ type: "web_search_tool_result", content: [] }] });
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.deepEqual(result, { sources: [], truncated: false });
+	assert.equal(exaCalls, 0);
+});
+
 test("deepseek: a network failure never degrades", async () => {
 	const config = { enabled: true, defaultProvider: "deepseek", providers: [deepseekEntry(), exaEntry()] };
 	const { umbrella } = makeUmbrella(config, {
@@ -1046,11 +1335,15 @@ test("manifest: official packages stay out of the runtime dependency closure (AD
 		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(version, DEV_FAMILY, `devDep ${name}`);
 	}
 	const workspace = readFileSync(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8");
-	// dsh-llm must be overridden to the host version (pnpm would otherwise
-	// resolve an older prerelease while dsh-web's peer spec is exact).
-	assert.match(workspace, /["']@deepseek-ai\/dsh-llm["']:\s*0\.4\.0-alpha\.2/u);
+	// The DeepSeek adapter is plugin-owned; the retired official wrapper must
+	// not remain as a direct peer/dev dependency or an orphaned workspace pin.
+	assert.equal(manifest.peerDependencies["@deepseek-ai/dsh-web-search-deepseek"], undefined);
+	assert.equal(manifest.devDependencies["@deepseek-ai/dsh-web-search-deepseek"], undefined);
+	assert.doesNotMatch(workspace, /dsh-web-search-deepseek/u);
+	assert.doesNotMatch(workspace, /["']@deepseek-ai\/dsh-llm["']:/u);
 	assert.match(workspace, /["']@deepseek-ai\/cordis["']:\s*4\.2\.2-alpha\.4/u);
 	assert.match(workspace, /["']@deepseek-ai\/schemastery["']:\s*3\.20\.2-alpha\.4/u);
+	assert.match(workspace, /["']@deepseek-ai\/dsh-http-proxy["']:\s*0\.4\.0-alpha\.2/u);
 	// the family must ride the release-age whitelist or fresh installs fall back
 	assert.match(workspace, /minimumReleaseAgeExclude:/u);
 	assert.match(workspace, /["']@deepseek-ai\/dsh-web@0\.4\.0-alpha\.2["']/u);
