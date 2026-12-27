@@ -334,7 +334,7 @@ function makeScope(initial, control) {
 			)
 				return false;
 			if (control.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, control.delayMs));
-			snapshot = { ...snapshot, value: applyOps(snapshot.value, ops) };
+			snapshot = { ...snapshot, value: applyOps(snapshot.value, ops), revision: (snapshot.revision ?? 0) + 1 };
 			notify();
 			return true;
 		},
@@ -470,6 +470,7 @@ function makeHarness(options = {}) {
 				setCalls.push([ref, value]);
 				if (options.setThrows === true) throw new Error("credential write refused");
 				credentialsStore.set(ref, value);
+				return options.setResult ?? { ok: true, value: undefined };
 			},
 		},
 		$on(event, handler) {
@@ -1223,6 +1224,21 @@ test("keys: describe batch concurrency stays bounded for large reference sets", 
 	);
 });
 
+test("keys: rapid reference-set churn coalesces to the latest describe", async () => {
+	const h = makeHarness({ snapshot: snapshotWithKey(), describeDelayMs: 15 });
+	for (let index = 0; index < 20; index += 1) {
+		const ref = `UM_WS_CHURN_${index}`;
+		h.face().edit(
+			"providers",
+			JSON.stringify([exaProvider({ keys: [keyRef(ref)] }), parallelProvider(), deepseekProvider()]),
+		);
+	}
+	await new Promise((resolve) => setTimeout(resolve, 80));
+	assert.equal(h.describeCalls.length, 2, "the initial and latest ref sets are the only describes sent");
+	assert.ok(h.describeCalls.at(-1).includes("UM_WS_CHURN_19"), "the latest ref set wins");
+	assert.ok(h.peakDescribeConcurrency <= 4, `describe concurrency remains bounded (got ${h.peakDescribeConcurrency})`);
+});
+
 test("keys: an unanswered reference reads as unknown, never as unconfigured", async () => {
 	// A failed/slow describe must not claim the key is missing: that invites the
 	// operator to overwrite a key that is already stored.
@@ -1337,6 +1353,16 @@ test("keys: a refused credential write surfaces as an unaccepted save", async ()
 	assert.equal(h.state().dirty, true, "the draft stays for the user");
 });
 
+test("keys: a non-ok credentials result surfaces as an unaccepted save", async () => {
+	const h = makeHarness({ snapshot: snapshotWithKey(), setResult: { ok: false, error: { code: "denied" } } });
+	const face = h.face();
+	face.edit("keys", JSON.stringify({ [KEY_REF]: "sk-secret" }));
+	await settleSave(h, face);
+	assert.equal(h.setCalls.length, 1, "the write was attempted");
+	assert.equal(h.state().failed, true, "a non-ok RemoteResult is reported");
+	assert.equal(h.state().dirty, true, "the draft stays for retry");
+});
+
 test("keys: a credential write failure after a section commit is reported as partial", async () => {
 	const h = makeHarness({ snapshot: snapshotWithKey(), setThrows: true });
 	const face = h.face();
@@ -1348,6 +1374,33 @@ test("keys: a credential write failure after a section commit is reported as par
 	assert.equal(h.state().failed, true);
 	assert.equal(h.state().dirty, true);
 	assert.match(renderCard(h).plain, /some may already be saved/u);
+});
+
+test("keys: retrying after a partial save uses the committed revision and does not rewrite settings", async () => {
+	const h = makeHarness({ snapshot: snapshotWithKey(), rejectStaleMutations: true });
+	const face = h.face();
+	let attempts = 0;
+	const originalSet = h.ctx.remote.credentials.set;
+	h.ctx.remote.credentials.set = async (ref, value) => {
+		attempts += 1;
+		if (attempts === 1) throw new Error("temporary credential outage");
+		return originalSet(ref, value);
+	};
+	face.edit("enabled", "true");
+	face.edit("keys", JSON.stringify({ [KEY_REF]: "sk-secret" }));
+	await settleSave(h, face);
+	assert.equal(h.mutations.length, 1);
+	assert.equal(h.mutations[0].expectedRevision, 7);
+	assert.equal(h.state().enabled, true);
+	assert.equal(h.state().failed, true);
+	assert.equal(h.state().dirty, true, "only the credential draft remains for retry");
+	await settleSave(h, face);
+	assert.equal(h.mutations.length, 1, "retry must not rewrite already committed settings");
+	assert.equal(h.setCalls.length, 1, "only the accepted credential write is recorded");
+	assert.equal(h.state().failed, false);
+	assert.equal(h.state().dirty, false);
+	assert.equal(h.state().enabled, true);
+	assert.equal(h.credentialsStore.get(KEY_REF), "sk-secret");
 });
 
 test("keys: credentials/reference-updated refreshes the badge for watched references only", async () => {
@@ -1484,6 +1537,17 @@ test("validation: wrong structured top-level shapes are refused instead of coerc
 		assert.equal(h.state().dirty, true, `${field} wrong shape stays staged`);
 		assert.match(renderCard(h).plain, /wrong shape/u);
 	}
+});
+
+test("validation: a null keys draft renders safely and is refused on save", async () => {
+	const h = makeHarness({ snapshot: snapshotWithKey() });
+	h.face().edit("keys", "null");
+	assert.doesNotThrow(() => renderCard(h), "a null draft must not crash the card render");
+	await settleSave(h);
+	assert.deepEqual(h.mutations, []);
+	assert.deepEqual(h.setCalls, []);
+	assert.equal(h.state().failed, true);
+	assert.match(renderCard(h).plain, /wrong shape/u);
 });
 
 test("providers: inert entries are dropped when a staged list is serialized", async () => {
@@ -1704,6 +1768,14 @@ test("render: the page view hands SettingsForm its labels, its state, and the sa
 	await saveButton(view).props.onClick();
 	assert.deepEqual(h.mutations[0].ops, [{ op: "set", path: ["enabled"], value: true }]);
 	assert.deepEqual(h.mutations[0].ops[0].value, true, "the switch stages a boolean, not its draft text");
+});
+
+test("render: DraftField supplies the full SettingsValueField public prop contract", () => {
+	const { view } = openProvider(makeHarness());
+	const field = propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-paid-url-exa");
+	assert.equal(typeof field.onReset, "function");
+	assert.equal(typeof field.resetLabel, "string");
+	assert.equal(typeof field.overriddenLabel, "string");
 });
 
 test("render: an unserved namespace renders the unavailable notice instead of the controls", () => {

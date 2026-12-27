@@ -354,7 +354,7 @@ window.__ModuleLoader__.load({
 		function keyRefsOf(providers: ClientAny) {
 			return (Array.isArray(providers) ? providers : []).flatMap((provider: ClientAny) =>
 				(Array.isArray(provider?.keys) ? provider.keys : [])
-					.map((key: ClientAny) => String(key?.ref ?? ""))
+					.map((key: ClientAny) => String(key?.ref ?? "").trim())
 					.filter((ref: ClientAny) => ref.length > 0),
 			);
 		}
@@ -366,6 +366,26 @@ window.__ModuleLoader__.load({
 		 * would blank EVERY key badge rather than the over-limit tail.
 		 */
 		const DESCRIBE_BATCH_SIZE = 64;
+		const DESCRIBE_MAX_CONCURRENT_BATCHES = 4;
+		let activeDescribeBatches = 0;
+		const describeBatchWaiters: Array<() => void> = [];
+		function acquireDescribeBatch(): Promise<() => void> {
+			const release = () => {
+				activeDescribeBatches -= 1;
+				const next = describeBatchWaiters.shift();
+				if (next !== undefined) next();
+			};
+			if (activeDescribeBatches < DESCRIBE_MAX_CONCURRENT_BATCHES) {
+				activeDescribeBatches += 1;
+				return Promise.resolve(release);
+			}
+			return new Promise((resolve) => {
+				describeBatchWaiters.push(() => {
+					activeDescribeBatches += 1;
+					resolve(release);
+				});
+			});
+		}
 		/**
 		 * Ask the credentials domain about every reference, in bounded batches, and
 		 * merge the answers.
@@ -387,15 +407,20 @@ window.__ModuleLoader__.load({
 			const worker = async () => {
 				while (cursor < batches.length) {
 					const batch = batches[cursor++];
+					const release = await acquireDescribeBatch();
 					try {
 						const response = await credentials.describe(batch);
 						if (response?.ok === true && response.value != null) Object.assign(merged, response.value);
 					} catch {
 						// This batch stays unknown; the remaining batches still publish.
+					} finally {
+						release();
 					}
 				}
 			};
-			await Promise.all(Array.from({ length: Math.min(4, batches.length) }, () => worker()));
+			await Promise.all(
+				Array.from({ length: Math.min(DESCRIBE_MAX_CONCURRENT_BATCHES, batches.length) }, () => worker()),
+			);
 			return merged;
 		}
 		/** The provider's display name: the Host's own name, falling back to its id. */
@@ -517,7 +542,7 @@ window.__ModuleLoader__.load({
 					paid: { enabled: provider?.paid?.enabled === true, baseURL: String(provider?.paid?.baseURL ?? "") },
 					free: { enabled: provider?.free?.enabled === true, baseURL: String(provider?.free?.baseURL ?? "") },
 					keys: (Array.isArray(provider?.keys) ? provider.keys : []).map((key: ClientAny) => ({
-						ref: String(key?.ref ?? ""),
+						ref: String(key?.ref ?? "").trim(),
 						enabled: key?.enabled !== false,
 						allowFreeToPaid: key?.allowFreeToPaid === true,
 						allowPaidToFree: key?.allowPaidToFree === true,
@@ -635,10 +660,10 @@ window.__ModuleLoader__.load({
 		}
 		/** The non-blank credential drafts in one `keys` draft, keyed by reference. */
 		function keyDraftsOf(text: ClientAny) {
+			const parsed = readStaged(text, {});
+			if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
 			return Object.fromEntries(
-				Object.entries(readStaged(text, {})).filter(
-					([, value]: ClientAny) => typeof value === "string" && value.trim() !== "",
-				),
+				Object.entries(parsed).filter(([, value]: ClientAny) => typeof value === "string" && value.trim() !== ""),
 			);
 		}
 		/** Whether a whole-`providers` draft is staged (it speaks for the section). */
@@ -852,10 +877,24 @@ window.__ModuleLoader__.load({
 				this.publish();
 				try {
 					const ops = writes.flatMap((item) => (item.op === undefined ? [] : [item.op]));
+					const previousRevision = this.baseline?.revision;
 					let landed = !ops.length || (await this.scope.mutate(ops, this.baseline?.revision));
 					if (!landed) {
 						this.failed = true;
 						return;
+					}
+					if (ops.length > 0) {
+						// The settings write consumed its revision fence. Keep only the
+						// external drafts (e.g. credentials) for a retry without rewriting
+						// already committed section values against a stale revision.
+						const committedSnapshot = this.scope.getSnapshot();
+						const committedRevision = committedSnapshot.revision;
+						const nextRevision =
+							committedRevision !== undefined && committedRevision !== previousRevision
+								? committedRevision
+								: (previousRevision ?? 0) + 1;
+						this.baseline = { ...committedSnapshot, revision: nextRevision };
+						for (const item of writes) if (item.op !== undefined) this.staged.delete(item.field);
 					}
 					for (const item of writes) if (item.run) landed = (await item.run()) && landed;
 					if (landed) {
@@ -973,6 +1012,10 @@ window.__ModuleLoader__.load({
 			refFingerprint = "";
 			/** Bumped per read so a superseded answer never overwrites a newer one. */
 			credentialGeneration = 0;
+			/** One describe drain at a time; rapid provider edits replace the pending ref set. */
+			credentialReadDrain: Promise<void> | undefined;
+			credentialReadToken: object | undefined;
+			pendingCredentialRefs: ClientAny[] | undefined;
 			/**
 			 * The pre-write validation problem of the last refused save, as
 			 * `{key, params}` for the locale table; cleared by the next save attempt
@@ -1205,7 +1248,8 @@ window.__ModuleLoader__.load({
 						continue;
 					}
 					try {
-						await this.ctx.remote.credentials.set(ref, literal);
+						const response = await this.ctx.remote.credentials.set(ref, literal);
+						if (response === null || typeof response !== "object" || response.ok !== true) accepted = false;
 					} catch {
 						accepted = false;
 					}
@@ -1231,32 +1275,64 @@ window.__ModuleLoader__.load({
 			 * not change when it is, so the answers are published only while they still
 			 * describe the reference set in force.
 			 */
-			async readCredentials(refs: ClientAny) {
-				const generation = ++this.credentialGeneration;
-				if (refs.length === 0) {
+			readCredentials(refs: ClientAny): Promise<void> {
+				++this.credentialGeneration;
+				this.pendingCredentialRefs = Array.from(new Set(refs));
+				if (this.credentialReadDrain !== undefined) return this.credentialReadDrain;
+				if (this.pendingCredentialRefs.length === 0) {
 					this.credentials = Object.create(null);
-					return;
+					this.pendingCredentialRefs = undefined;
+					return Promise.resolve();
 				}
-				let views;
-				try {
-					views = await describeCredentials(this.ctx.remote.credentials, refs);
-				} catch {
-					views = undefined;
-				}
-				if (generation !== this.credentialGeneration) return;
-				const next = Object.create(null);
-				for (const ref of refs) {
-					const view = views != null && Object.hasOwn(views, ref) ? views[ref] : undefined;
-					// A reference the domain did not answer for is UNKNOWN, not absent:
-					// rendering it as "Not configured" would invite the operator to
-					// overwrite a key that is already stored. `unknown` keeps the control
-					// readable but not writable until an answer arrives.
-					if (view === undefined)
-						next[ref] = { configured: this.credentials?.[ref]?.configured === true, writable: false, unknown: true };
-					else next[ref] = { configured: view.configured === true, writable: view.writable !== false, unknown: false };
-				}
-				this.credentials = next;
-				this.store?.set(this.projection());
+				const token = {};
+				this.credentialReadToken = token;
+				const drain = (async () => {
+					try {
+						while (this.pendingCredentialRefs !== undefined) {
+							const currentRefs = this.pendingCredentialRefs;
+							this.pendingCredentialRefs = undefined;
+							const currentGeneration = this.credentialGeneration;
+							if (currentRefs.length === 0) {
+								if (currentGeneration === this.credentialGeneration) this.credentials = Object.create(null);
+								continue;
+							}
+							let views;
+							try {
+								views = await describeCredentials(this.ctx.remote.credentials, currentRefs);
+							} catch {
+								views = undefined;
+							}
+							if (currentGeneration !== this.credentialGeneration) continue;
+							const next = Object.create(null);
+							for (const ref of currentRefs) {
+								const view = views != null && Object.hasOwn(views, ref) ? views[ref] : undefined;
+								// A reference the domain did not answer for is UNKNOWN, not absent:
+								// rendering it as "Not configured" would invite overwriting a stored key.
+								if (view === undefined)
+									next[ref] = {
+										configured: this.credentials?.[ref]?.configured === true,
+										writable: false,
+										unknown: true,
+									};
+								else
+									next[ref] = {
+										configured: view.configured === true,
+										writable: view.writable !== false,
+										unknown: false,
+									};
+							}
+							this.credentials = next;
+							this.store?.set(this.projection());
+						}
+					} finally {
+						if (this.credentialReadToken === token) {
+							this.credentialReadDrain = undefined;
+							this.credentialReadToken = undefined;
+						}
+					}
+				})();
+				this.credentialReadDrain = drain;
+				return drain;
 			}
 			/** Re-read after the Host reports a change to a reference this card watches. */
 			refreshCredential(ref: ClientAny) {
@@ -1266,6 +1342,8 @@ window.__ModuleLoader__.load({
 			}
 			/** Release the form's accepted-value subscription. */
 			dispose() {
+				this.credentialGeneration += 1;
+				this.pendingCredentialRefs = undefined;
 				this.form.dispose();
 			}
 		};
@@ -1311,9 +1389,12 @@ window.__ModuleLoader__.load({
 				numeric: props.numeric === true,
 				disabled: props.disabled,
 				overridden: false,
+				overriddenLabel: props.t("overridden"),
+				resetLabel: props.t("reset"),
 				invalid: false,
 				invalidLabel: props.t("invalidNumber"),
 				onEdit: props.onEdit,
+				onReset: () => {},
 			});
 		}
 		/** A section heading with its one-line explanation and its framed content. */

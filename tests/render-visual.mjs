@@ -536,11 +536,11 @@ var credentialsApi = {
     }
     return Promise.resolve({ ok: true, value: views });
   },
-  set: function (ref, value) {
-    credSetCalls.push([ref, value]);
-    credentials[ref] = value;
-    return Promise.resolve();
-  }
+	set: function (ref, value) {
+		credSetCalls.push([ref, value]);
+		credentials[ref] = value;
+		return Promise.resolve({ ok: true, value: undefined });
+	}
 };
 var ctx = {
   locale: {
