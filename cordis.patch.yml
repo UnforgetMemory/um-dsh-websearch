@@ -19,9 +19,9 @@
 #
 # Loader semantics: an id-targeted patch REPLACES the targeted row's whole
 # `config` — overrides are a shallow `target[key] = value` write, never a deep
-# merge, so restate EVERY key this override wants to keep. On DSH 0.4.0-alpha.1
+# merge, so restate EVERY key this override wants to keep. On DSH 0.4.0-alpha.2
 # the base `web` row's config only writes `fetchProvider: http`
-# (dsh-base/cordis.patch.yml:523-526); `searchProvider` is still a volatile
+# (dsh-base/cordis.patch.yml:526-529); `searchProvider` is still a volatile
 # `WebRuntime.Config` key (dsh-web/lib/index.js:126-129) and is left unset in
 # base so selection is route-aware (`deepseek-official` on DeepSeek routes,
 # `deepseek-search-api` elsewhere — dsh-web/lib/index.js:231-238). Setting

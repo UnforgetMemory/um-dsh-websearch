@@ -9,31 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **DSH 0.4.0-alpha.1 support window (ADR-0014).** `engines.dsh` and every
-  `dsh-*` peer now span `>=0.4.0-alpha.1 <0.5.0-0` (`-0` sentinel on the next
-  minor), `cordis` peer is `>=4.2.2-alpha.3 <5`, and `schemastery` peer is
-  `>=3.20.2-alpha.3 <4`. Development pins, workspace overrides, and the pnpm
-  release-age whitelist move to `0.4.0-alpha.1` / `cordis` `4.2.2-alpha.3` /
-  `schemastery` `3.20.2-alpha.3` as one exact family. Package version advances
-  to `0.10.0` (staying on DSH 0.3.x requires 0.9.0).
-- Refresh the bilingual README with the current DSH 0.4.0-alpha.1 setup,
-  development verification, bounded concurrency, endpoint safety, and the
-  `numResults` contract; align the user patch template with the current
-  support window and the base `web` row's `fetchProvider`-only config.
+- **DSH 0.4.0-alpha.2 support window and TypeScript-first sources (ADR-0015).**
+  `engines.dsh` and every `dsh-*` peer now span `>=0.4.0-alpha.2 <0.5.0-0`
+  (`-0` sentinel on the next minor), `cordis` peer is `>=4.2.2-alpha.4 <5`,
+  and `schemastery` peer is `>=3.20.2-alpha.4 <4`. Development pins, workspace
+  overrides, and the pnpm release-age whitelist move to `0.4.0-alpha.2` /
+  `cordis` `4.2.2-alpha.4` / `schemastery` `3.20.2-alpha.4` as one exact family.
+  The unreleased package line remains `0.10.0`; DSH 0.3.x hosts stay on 0.9.0,
+  and DSH 0.4.0-alpha.1 is outside this single-track window.
+- **TypeScript 7.1.2 is now the source toolchain.** Host `src/index.ts` and
+  browser `src/client.ts` are the maintenance sources; `pnpm typecheck` runs
+  `tsc -p tsconfig.json --noEmit`, and `pnpm build` runs `scripts/build.mjs` to
+  produce the published `lib/index.js` / `lib/client.js` files.
+  The package entry points, single-file client wrapper, settings namespace, and
+  provider configuration shape remain unchanged.
+- The plugin requires Node.js `>=22.19.0` for the pinned `undici` transport.
+- **Security and reliability hardening.** Direct Exa, Parallel, MCP, and DeepSeek Messages requests now use a pinned transport after DNS preflight; paid endpoints require HTTPS, private DNS results are rejected, and DSH proxy routes reuse the official proxy dispatcher. Search attempts now use a 24-second default source budget and a 55-second total budget with explicit partial-result and cancellation semantics.
+- Refresh the bilingual README with the DSH 0.4.0-alpha.2 compatibility baseline and current Desktop 0.4.0-rc.1 setup,
+  TypeScript-first development workflow, endpoint safety, and the `numResults`
+  contract; align the user patch template with the current support window and
+  the base `web` row's `fetchProvider`-only config.
 
 ### Fixed
 
-- **Client `inject` uses the `:` associated service key** (`remote:credentials`
+- **Client `inject` keeps the `:` associated service key** (`remote:credentials`
   instead of `remote.credentials`, per the DSH 0.4.0-alpha.1
-  `cordis-associate-colon` guide). Property access `ctx.remote.credentials` and
-  `ctx.remote.$on("credentials/reference-updated", ...)` are unchanged, and the
-  card no longer relies on the deprecated `.`-to-`:` compatibility layer.
+  `cordis-associate-colon` guide carried forward into alpha.2). Property access
+  `ctx.remote.credentials` and `ctx.remote.$on("credentials/reference-updated", ...)`
+  are unchanged, and the card no longer relies on the deprecated `.`-to-`:`
+  compatibility layer.
 
 ### Tests
 
-- 220 node:test cases and 16 Playwright cases, adding a real-cordis engine
-  `internal/config` scope/invariant test and a DeepSeek `max_uses` / `maxUses`
-  wire-contract test, and re-verifying `remote:credentials` injection.
+- The node:test and Playwright suites cover the real-cordis `internal/config`
+  scope/invariant contract, the DeepSeek `max_uses` / `maxUses` wire contract,
+  the manifest version window, and `remote:credentials` injection. Exact case
+  totals are intentionally not pinned here; use the current test-run output.
 
 ## [0.9.0] - 2026-12-22
 

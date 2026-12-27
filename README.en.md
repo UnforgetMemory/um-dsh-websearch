@@ -4,7 +4,7 @@
 
 # 🌊 um-dsh-websearch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.1%20%3C0.5.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D20-2ea44f?style=flat-square)](https://nodejs.org) [![Tests](https://img.shields.io/badge/tests-220%20host%20%2B%2016%20visual-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
+[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.2%20%3C0.5.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D22.19.0-2ea44f?style=flat-square)](https://nodejs.org) [![TypeScript](https://img.shields.io/badge/TypeScript-7.1.2-3178c6?style=flat-square)](https://www.typescriptlang.org/) [![Tests](https://img.shields.io/badge/tests-node%3Atest%20%2B%20Playwright-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
 
 **A multi-provider web search plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)** —— Exa, Parallel, and DeepSeek Official behind a single provider 🌊
 
@@ -43,7 +43,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 - **🗝️ Multi-key strategies** — each source can hold several credential references, used `ordered` (array order) or `random` (shuffled per search), with per-key `allowFreeToPaid` / `allowPaidToFree` switches
 - **⚡ Concurrent fan-out** — with `concurrency > 1` one search enters a bounded worker pool across every enabled source (provider × tier, one strategy-first key per tier, at most `concurrency` sources in flight) and the successes are merged with URL dedup; `= 1` keeps the sequential fallback chain
 - **💾 Optimistic cache** — an in-memory result cache with a 1–86400s TTL and a 64-entry cap, invalidated when configuration or credentials change
-- **🤖 DeepSeek Official integration** — the umbrella wraps the framework's own `DeepSeekSearchProvider` (API parity, zero protocol drift) and never registers under the official id, so `WEB_DUPLICATE_PROVIDER` cannot fire
+- **🤖 DeepSeek Official integration** — the umbrella uses an Anthropic-compatible Messages adapter over its pinned transport and never registers under the official id, so `WEB_DUPLICATE_PROVIDER` cannot fire
 - **🔒 Credential safety (`UM_WS_` namespace)** — the configuration stores reference names only; key literals stay in the credential store or the environment. References default to the `UM_WS_` prefix, isolated from the official packages, and legacy values are copied once and **never deleted**
 - **🎨 Official-primitives settings card** — the card is rebuilt on DSH's own `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField`: the Plugins page row renders the master switch, default provider, concurrency, per-source max wait, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
 - **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by the `Config` identity on either `this` or the first-argument fiber, plus the plugin name) plus a client-side mirror before save: a rejected write never reaches disk, and a doomed candidate is stopped before it leaves the browser with a bilingual warning — never a partial save
@@ -56,7 +56,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 | --- | --- | --- | --- | --- |
 | **Exa** 🥇 | `POST /search`<br />`https://api.exa.ai` | JSON-RPC direct, tool `web_search_exa`<br />`https://mcp.exa.ai/mcp` | `UM_WS_EXA_API_KEY` | ✅ enabled · default |
 | **Parallel** | `POST /v1/search`<br />`https://api.parallel.ai` | JSON-RPC direct, tool `web_search`<br />`https://search.parallel.ai/mcp` | `UM_WS_PARALLEL_API_KEY` | ⏸️ disabled |
-| **DeepSeek Official** 🤖 | wraps the official `DeepSeekSearchProvider`<br />`https://api.deepseek.com/anthropic/v1` | — (forced off) | `UM_WS_DEEPSEEK_API_KEY` | ⏸️ disabled |
+| **DeepSeek Official** 🤖 | Anthropic-compatible Messages adapter<br />`https://api.deepseek.com/anthropic/v1` | — (forced off) | `UM_WS_DEEPSEEK_API_KEY` | ⏸️ disabled |
 
 <small>
 MCP transport speaks protocol version `2025-06-18` (JSON-RPC over streamable HTTP); the Parallel side additionally sends `notifications/initialized` after `initialize`.
@@ -69,11 +69,14 @@ Snippet caps are twofold: 700 characters on the request side, 800 characters ret
 
 | Dependency | Requirement |
 | --- | --- |
-| DeepSeek Harness | **≥ 0.4.0-alpha.1 and < 0.5.0-0** (verified on Desktop 0.4.0-alpha.1; for 0.3.x hosts use plugin 0.9.0 — see [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md), with earlier windows in [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)) |
-| Node.js | ≥ 20 |
+| DeepSeek Harness | **≥ 0.4.0-alpha.2 and < 0.5.0-0** (compatible with the current Desktop 0.4.0-rc.1; development dependencies remain on the alpha.2 baseline; see [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) for this adaptation and [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) / [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md) for earlier windows; 0.3.x hosts stay on plugin 0.9.0) |
+| Node.js | `>=22.19.0` (required by the pinned undici transport) |
+| TypeScript (source development/build only) | 7.1.2 (devDependency; `pnpm typecheck` for type checking, `pnpm build` for the build) |
 
-> ⚠️ **Why the window is `>=0.4.0-alpha.1 <0.5.0-0`, and when an older Desktop install needs a reinstall**
-> `0.3.x → 0.4.0-alpha.1`: the old `<0.4.0-0` upper bound rejects `0.4.0-alpha.1` outright (`incompatible-version`, so the whole bundle is skipped). The new lower bound keeps the `-alpha.1` suffix verbatim to match the prerelease runtime, while the `<0.5.0-0` upper bound uses the `-0` sentinel to exclude unaudited `0.5.0-*` prereleases (the host preflight compares with `includePrerelease: true`, so a bare `<0.5.0` would admit `0.5.0-alpha.x`) while admitting all of `0.4.x`. The client `inject` associated service key also moves to `remote:credentials` (the `:` key grammar of cordis 4.2.2), and the dependency baseline, overrides, and lockfile align on `0.4.0-alpha.1` ([ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)).
+> ⚠️ **Why the window is `>=0.4.0-alpha.2 <0.5.0-0`, and when an older Desktop install needs a reinstall**
+> `0.4.0-alpha.1 → 0.4.0-alpha.2`: the lower bound keeps the `-alpha.2` suffix verbatim to match the current prerelease runtime, while the `<0.5.0-0` upper bound uses the `-0` sentinel to exclude unaudited `0.5.0-*` prereleases (the host preflight compares with `includePrerelease: true`, so a bare `<0.5.0` would admit `0.5.0-alpha.x`) while admitting all of `0.4.x`. The Cordis peer is `>=4.2.2-alpha.4 <5`, the Schemastery peer is `>=3.20.2-alpha.4 <4`, and the devDependencies, `pnpm-workspace.yaml` overrides, and `minimumReleaseAgeExclude` whitelist move as one family to `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4` ([ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)). This is a single-track window: `0.4.0-alpha.1` and earlier `0.4.x` prereleases are outside it; `0.3.x` hosts stay on 0.9.0.
+> 🧱 **TypeScript-first**: the Host and the browser half are maintained as `src/index.ts` and `src/client.ts`; `pnpm build` (TypeScript 7.1.2 via `scripts/build.mjs`) generates `lib/index.js` and `lib/client.js`. Package entry points, the single-file settings-card wrapper, the `um-web-search` namespace, and the `providers[]` shape are unchanged. `pnpm typecheck` runs `tsc -p tsconfig.json --noEmit`; the client build keeps the single-file `window.__ModuleLoader__.load` form.
+> `0.3.x → 0.4.0-alpha.1` (historical, ADR-0014): the old `<0.4.0-0` upper bound rejects `0.4.0-alpha.1` outright (`incompatible-version`, so the whole bundle is skipped). That lower bound kept the `-alpha.1` suffix verbatim; the client `inject` associated service key moved to `remote:credentials` (the `:` key grammar of cordis 4.2.2), and the dependency baseline and lockfile aligned on `0.4.0-alpha.1` ([ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)).
 > `0.2.1 → 0.3.0`: cordis 4.2.1 changed the shape of the `internal/config` waterfall from `waterfall(fiber, event, config, next)` to `waterfall(event, fiber, next)`, moving the fiber from `this` to the first argument (`this` becomes `undefined`). The old listener read only the runtime on `this`, which meant its validation **silently stopped running** on every 0.3 host — the plugin loaded and searched fine, but the cross-field invariants were no longer enforced. The current implementation accepts both the `this`-bound and first-argument fiber forms (ADR-0009 D2).
 > `0.1.7 → 0.2.0`: a prerelease is only matched by a comparator of the same `[major,minor,patch]` tuple, so the old window resolved the runtime closure to `0.1.7-rc.2` (ADR-0007).
 > `0.2.0 → 0.2.1`: 0.7.0 still listed the official packages in `dependencies`, so on the 0.2.1 Desktop the profile closure was pinned to `0.2.0-rc.2`; the new 0.2.1 exact-version preflight judges the **package the profile actually resolves**, disables the whole `web` row → `ctx.web` is never provided → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web` (ADR-0008).
@@ -116,7 +119,7 @@ The package declares `dsh.bundle`, so `dsh plugin add` appends it to `dsh.profil
 
 Installing takes over the default search backend; uninstalling removes the bundle layer and drops its `searchProvider` override, returning to base's route-aware default (`deepseek-official` on DeepSeek model routes, `deepseek-search-api` on other routes). To pin a different backend, write the `web` row explicitly in the profile's `cordis.patch.yml` (later layers win, and you must **restate every key you want to keep, especially `fetchProvider: http`**) — template: [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml).
 
-> ⚠️ An id-targeted patch **replaces** the targeted row's whole `config` (it is not a deep merge), so a custom override must restate every key it wants to keep. On DSH 0.4.0-alpha.1 the base `web` row's `config` only writes `fetchProvider: http` (`searchProvider` is still a volatile `WebRuntime.Config` key, simply left unset in base). Omitting `fetchProvider` deletes it silently, and 0.4's `web-deepseek-api` also registers `deepseek-fetch-api` for fetching — multiple fetch providers without an explicit choice then fail `web_fetch` with `WEB_PROVIDER_AMBIGUOUS`.
+> ⚠️ An id-targeted patch **replaces** the targeted row's whole `config` (it is not a deep merge), so a custom override must restate every key it wants to keep. On DSH 0.4.0-alpha.2 the base `web` row's `config` only writes `fetchProvider: http` (`dsh-base/cordis.patch.yml:526-529`; `searchProvider` is still a volatile `WebRuntime.Config` key, simply left unset in base). Omitting `fetchProvider` deletes it silently, and 0.4's `web-deepseek-api` also registers `deepseek-fetch-api` for fetching — multiple fetch providers without an explicit choice then fail `web_fetch` with `WEB_PROVIDER_AMBIGUOUS`.
 
 > ⚠️ **Takeover window** — `enabled` ships `false`, so between the takeover and flipping the switch search is unavailable: the `web` row already points at this plugin, and a disabled plugin answers searches with `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`. Enable `enabled` in the settings card right after installing.
 
@@ -126,7 +129,7 @@ Installing takes over the default search backend; uninstalling removes the bundl
 
 The `desktop` profile is managed exclusively by the Electron application. The desktop-bundled dsh command (menu-bar "Manage dsh command", or `resources\runtime\cli\bin\dsh.cmd`) allows only the `plugin` subcommands against the desktop profile — every other command (e.g. `--dump-config`) is refused. Install or update with the same `dsh plugin --profile desktop add …` or through the app's plugin management UI, then restart the app.
 
-<small>Note that pnpm 11's default 24-hour release-age gate blocks a freshly published `0.4.0-alpha.1` (and same-batch prereleases such as `cordis@4.2.2-alpha.3`): resolving the newest prerelease family from source needs a `minimumReleaseAgeExclude` whitelist in `pnpm-workspace.yaml` (same list as this repo, [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)).</small>
+<small>Note that pnpm 11's default 24-hour release-age gate blocks a freshly published `0.4.0-alpha.2` (and same-batch prereleases such as `cordis@4.2.2-alpha.4`): resolving the newest prerelease family from source needs a `minimumReleaseAgeExclude` whitelist in `pnpm-workspace.yaml` (same list as this repo, [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md), historical note in [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)). Run `pnpm install && pnpm build` first when linking a local checkout so `lib/` is present.</small>
 
 <a id="config"></a>
 
@@ -143,7 +146,7 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `concurrency` | `1` | `1` = sequential fallback chain; `2–8` = fan out across every enabled source |
 | `cache.enabled` | `false` | In-memory result cache switch |
 | `cache.ttlSeconds` | `60` | How long one cached result stays fresh (1–86400 seconds) |
-| `sourceTimeoutSeconds` | `300` | How long one source may take before that attempt is abandoned (10–3600 seconds) |
+| `sourceTimeoutSeconds` | `24` | How long one source may take before that attempt is abandoned (10–3600 seconds; default total search budget 55 seconds) |
 
 ### 🧱 Providers (`providers[]`, array index = priority)
 
@@ -162,9 +165,9 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `numResults` | Default result count 1–20 (Exa / DeepSeek default 5, Parallel default 10); the REST builders clamp Exa / Parallel to 1–10 |
 | `params` | Exa `searchType` (`auto` / `neural` / `keyword`); Parallel `mode` (`turbo` / `fast` / `basic` / `advanced`); DeepSeek `model` (default `deepseek-v4-flash`) and `maxUses` (default 5) |
 
-> 🔒 Custom endpoints must use HTTP(S). Literal loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected at runtime, and anonymous MCP requests do not follow redirects. Expose a private proxy through a controlled public gateway or host network policy.
+> 🔒 Custom paid endpoints must use HTTPS. Anonymous MCP may use an explicitly allowed public HTTP(S) endpoint. Literal loopback, private, link-local, metadata, DNS-resolved private addresses, and non-HTTP(S) destinations are rejected at runtime; direct connections pin the preflight address and never follow redirects. Proxied routes follow DSH's outbound proxy policy, so the proxy must be trusted.
 
-> Deployment boundary: DNS names that resolve to private addresses and DNS rebinding still require an egress allowlist in the host, proxy, or firewall; the plugin check does not replace network egress policy.
+> Deployment boundary: a proxy may resolve targets on behalf of the request. Keep the target allowlist in the DSH egress proxy or network firewall.
 
 > 📌 **Writing the array by hand** — array elements cannot be declared volatile (a schemastery constraint), so `providers` is volatile as a **whole array** and `cache` as a **whole object**; the settings service only writes them wholesale. Write the entire array when editing the provider list in a profile patch.
 
@@ -172,7 +175,7 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 
 The Plugins page row first shows a one-line **effective strategy summary** (enabled sources in order → concurrency, or an "unavailable" note when everything is off). Expanding it renders the official `SettingsForm`:
 
-- **Master switch, default provider, concurrency, per-source max wait, cache** — edited right in the row
+- **Master switch, default provider, concurrency, per-source max wait, cache** — edited right in the row; the default per-source wait is 24 seconds and the default total search budget is 55 seconds
 - **Provider list** — each row carries a role badge (`Default` / `Fallback` / `Off`), ↑↓ ordering, an enable switch, and "Configure…"
 - **Provider details** — a modal that edits one provider's tiers, endpoints, keys, and parameters, with each key showing a **configured / not configured** badge
 
@@ -244,29 +247,32 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 
 ## 🧪 Tests
 
-### 🖥️ Host suite (node:test, 220 cases)
+### 🖥️ Host suite (node:test)
 
 ```powershell
 pnpm test
 ```
 
-| File | Cases | Covers |
-| --- | --- | --- |
-| `tests/plugin.test.mjs` | 111 | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting, waterfall scoping, and real-cordis engine integration |
-| `tests/boundary.test.mjs` | 41 | Boundaries and contracts: chain degradation, clamping, endpoint safety, cache eviction, state-machine details, the manifest window |
-| `tests/render.test.mjs` | 62 | The browser half (`lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
-| `tests/version.test.mjs` | 6 | The dev version chain |
+| File | Covers |
+| --- | --- |
+| `tests/plugin.test.mjs` | The strategy state machine, caching, degradation semantics, concurrent fan-out, the DeepSeek wrapper, `UM_WS_` migration, `apply` mounting, waterfall scoping, and real-cordis engine integration |
+| `tests/boundary.test.mjs` | Boundaries and contracts: chain degradation, clamping, endpoint safety, cache eviction, state-machine details, the manifest window, dependency-family versions, and the TypeScript-first toolchain contract |
+| `tests/render.test.mjs` | The browser half (the `src/client.ts` build output `lib/client.js`) against a React stub plus an official-primitives stub: rendering, path ops, pre-write validation, and save-race contracts |
+| `tests/version.test.mjs` | The dev version chain |
 
-### 🎬 Visual interaction suite (Playwright, 16 cases)
+### 🎬 Visual interaction suite (Playwright)
 
 ```powershell
+pnpm build                 # the visual fixture reads the lib/client.js build output
 pnpm test:visual           # generate the fixture + run the assertions
 pnpm test:visual:update    # refresh the snapshot baselines
 ```
 
-- the fixture generator `tests/render-visual.mjs` produces one page, `tests/visual/fixtures/card.html`: the inlined `lib/client.js` source plus a minimal React, an official-primitives stub, and a mock DSH client ctx (`configForms` / `remote.credentials` / `slots` / `locale`), with every call recorded on `window.__testLog`
+- the fixture generator `tests/render-visual.mjs` produces one page, `tests/visual/fixtures/card.html`: the inlined `lib/client.js` build output (source `src/client.ts`) plus a minimal React, an official-primitives stub, and a mock DSH client ctx (`configForms` / `remote.credentials` / `slots` / `locale`), with every call recorded on `window.__testLog`
 - it covers this plugin's own composition and behaviour (mount gating, staged drafts and the save's path ops, provider ordering, key writes and badges, validation blocking); the framework components' own pixels are out of scope
 - after changing the fixture, regenerate the page with `node tests/render-visual.mjs` before refreshing the baselines
+
+> Tests exercise the `lib/` build outputs (maintained in `src/`). `pnpm test` first runs `pnpm run build` and `pnpm run typecheck`, then node:test; `pnpm test:visual` does not build automatically, so run `pnpm build` first. Test totals are intentionally not pinned here; use the current runner output.
 
 <a id="development"></a>
 
@@ -276,12 +282,20 @@ Run the complete development gates from the repository root:
 
 ```powershell
 pnpm install
+pnpm typecheck
+pnpm build
+pnpm build:check
 pnpm exec prettier --check .
 pnpm test
 pnpm test:visual
 pnpm pack --dry-run --json
 pnpm audit --audit-level=high
 ```
+
+`src/index.ts` (Host) and `src/client.ts` (browser card) are the TypeScript-first maintenance sources, using **TypeScript 7.1.2**:
+`pnpm typecheck` runs `tsc -p tsconfig.json --noEmit`; `pnpm build` runs `node scripts/build.mjs` and generates `lib/index.js`,
+`lib/client.js`. The tests and visual fixture read the `lib/` build outputs, so rebuild after editing `src/`
+before testing or linking the checkout into a DSH profile.
 
 Link a local checkout into the DSH `web` profile for a live composition check:
 
@@ -313,6 +327,7 @@ pnpm dev:version:reset    # return to the base version
 ```
 
 - the version code is second-level unique and strictly monotonic; the script syncs `package.json` with `VERSION` in `lib/index.js` and hard-fails on drift
+- `scripts/dev-version.mjs` now preflights and updates the `VERSION` in both `src/index.ts` and generated `lib/index.js`; a mismatch fails before any file is written
 - history stays in the local `.um.agents/memory/` (untracked)
 - **dev versions are never committed, tagged, or added to the CHANGELOG** — commits and releases target the base version only
 
@@ -355,6 +370,16 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | The settings card is grouped and scale-aware | Behaviour and providers are separate groups; provider rows show endpoint summaries; hint text uses `rem` and unitless line-height; validation is a live region; the details modal mounts only while open and focuses its content |
 | When a reinstall is needed | A profile that never hoisted the old official packages (0.7.1 already uses peer/dev-only) can upgrade and restart directly; otherwise use **uninstall → reinstall** |
 
+### 0.4.0-alpha.1 → 0.4.0-alpha.2 and TypeScript-first (ADR-0015)
+
+| Change | Effect |
+| --- | --- |
+| Support window moves to the 0.4.0-alpha.2 family | `engines.dsh` and every `dsh-*` peer become `>=0.4.0-alpha.2 <0.5.0-0` (the `<0.5.0-0` sentinel blocks `0.5.0-*` prereleases while admitting all of `0.4.x`), with cordis peer `>=4.2.2-alpha.4 <5` and schemastery peer `>=3.20.2-alpha.4 <4`; DSH 0.4.0-alpha.1 and earlier hosts are outside this window, and 0.3.x hosts stay on plugin 0.9.0 |
+| TypeScript-first sources and build | Host `src/index.ts` and Client `src/client.ts` are the maintenance sources; TypeScript 7.1.2 powers `pnpm typecheck` (`tsc -p tsconfig.json --noEmit`) and `pnpm build` (`scripts/build.mjs` → `lib/index.js` / `lib/client.js`). Package `main`/`exports`, the single-file `window.__ModuleLoader__.load` card shape, the `um-web-search` settings namespace, and the `providers[]` shape stay unchanged; rebuild after source edits |
+| Dependency family alignment | devDependencies, `pnpm-workspace.yaml` overrides, and `minimumReleaseAgeExclude` move as one family to `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4`; official packages remain peer/dev-only |
+| Base `web` row and patch semantics | The 0.4.0-alpha.2 base `web` row still writes only `fetchProvider: http` (`dsh-base/cordis.patch.yml:526-529`); this plugin still writes `searchProvider: um-web-search` + `fetchProvider: http`, so install-time takeover is unchanged |
+| Upgrade path | A peer/dev-only installation needs no uninstall/reinstall: update code/dependencies, run `pnpm install && pnpm build`, then recompose the profile or restart Desktop; the settings namespace and config shape are unchanged, so existing settings stay |
+
 ### 0.3.x → 0.4.0 Desktop adaptation (ADR-0014)
 
 | Change | Effect |
@@ -385,6 +410,7 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | [ADR-0012](./.um.agents/constraints/ADR-0012-concurrency-deadline.md) | Leftover closure: a concurrency soft deadline so a hung source cannot block, and params edits preserving their original type |
 | [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | Per-source ceiling (5 min default, configurable 10-3600 s): raced enforcement, no leaked timer |
 | [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | Single-track DSH 0.4.0-alpha.1 adaptation: `remote:credentials` associated service key, the `>=0.4.0-alpha.1 <0.5.0-0` window, and the 0.4 dependency baseline |
+| [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) | DSH 0.4.0-alpha.2 / Cordis 4.2.2-alpha.4 / Schemastery 3.20.2-alpha.4 alignment and the TypeScript-first migration: `src/index.ts` and `src/client.ts` are the sources, TypeScript 7.1.2 builds `lib/*.js` |
 | [Parallel API research dossier](./.um.agents/constraints/parallel-search-research.md) | The Parallel REST / MCP shape, its differences from Exa, and the open risks |
 | [Hardcoded-semantics index](./.um.agents/constraints/hardcode-index.md) | Every hardcoded value with a short path, to be synced one by one on upgrade |
 
