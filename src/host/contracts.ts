@@ -7,12 +7,18 @@ type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string
 type JsonObject = Record<string, unknown>;
 /** DNS lookup used by the endpoint policy; injectable so tests never touch the network. */
 type EndpointResolver = (hostname: string) => readonly string[] | Promise<readonly string[]>;
+interface PinnedAddress {
+	address: string;
+	family: 4 | 6;
+}
 /** One endpoint whose hostname was preflighted and whose address is pinned. */
 interface PinnedEndpoint {
 	url: string;
 	hostname: string;
 	address: string;
 	family: 4 | 6;
+	addresses?: readonly PinnedAddress[];
+	skipDns?: boolean;
 }
 interface CachedDispatcher {
 	dispatcher: Agent;
@@ -252,6 +258,7 @@ export type {
 	JsonValue,
 	JsonObject,
 	EndpointResolver,
+	PinnedAddress,
 	PinnedEndpoint,
 	CachedDispatcher,
 	OwnedFetch,

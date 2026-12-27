@@ -1,7 +1,8 @@
 import { WebError } from "@deepseek-ai/dsh-web";
+import { proxyRouteFor } from "@deepseek-ai/dsh-http-proxy";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
-import type { EndpointResolver, ResolvedOptions, PinnedEndpoint } from "./contracts.js";
+import type { EndpointResolver, PinnedAddress, ResolvedOptions, PinnedEndpoint } from "./contracts.js";
 import { abortable, throwIfSearchAborted } from "./errors.js";
 
 /** Strip trailing slashes so `${baseURL}/search` never doubles them. */
@@ -159,8 +160,18 @@ async function assertEndpoint(
 		throw new WebError(`${providerName} endpoint must be a public HTTP(S) endpoint`, "WEB_PROVIDER_ERROR");
 	const url = normalizeEndpointUrl(value);
 	const hostname = normalizeHostname(new URL(url).hostname);
+	const routed = proxyRouteFor(new URL(url)).proxied;
 	const literalFamily = isIP(hostname);
-	if (literalFamily === 4 || literalFamily === 6) return { url, hostname, address: hostname, family: literalFamily };
+	if (literalFamily === 4 || literalFamily === 6)
+		return {
+			url,
+			hostname,
+			address: hostname,
+			family: literalFamily,
+			addresses: [{ address: hostname, family: literalFamily }],
+			...(routed ? { skipDns: true } : {}),
+		};
+	if (routed) return { url, hostname, address: hostname, family: 4, skipDns: true };
 	if (options.resolve === undefined)
 		throw new WebError(`${providerName} endpoint DNS lookup failed`, "WEB_PROVIDER_ERROR");
 	let addresses: readonly string[];
@@ -179,11 +190,20 @@ async function assertEndpoint(
 		})
 	)
 		throw new WebError(`${providerName} endpoint resolves to a private address`, "WEB_PROVIDER_ERROR");
-	const address = addresses.map(normalizeHostname).find((candidate) => isIP(candidate) === 4 || isIP(candidate) === 6);
-	if (address === undefined)
+	const pinned: PinnedAddress[] = [];
+	const seen = new Set<string>();
+	for (const raw of addresses) {
+		const address = normalizeHostname(raw);
+		const family = isIP(address);
+		if (family !== 4 && family !== 6) continue;
+		const key = `${family}:${address}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		pinned.push({ address, family });
+	}
+	if (pinned.length === 0)
 		throw new WebError(`${providerName} endpoint DNS lookup returned no public address`, "WEB_PROVIDER_ERROR");
-	const family = isIP(address);
-	return { url, hostname, address, family: family as 4 | 6 };
+	return { url, hostname, address: pinned[0].address, family: pinned[0].family, addresses: pinned };
 }
 async function resolveHostname(hostname: string): Promise<readonly string[]> {
 	const records = await lookup(hostname, { all: true, verbatim: true });

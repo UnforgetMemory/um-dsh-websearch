@@ -92,7 +92,11 @@ const ok = (body) => jsonResponse(body);
 const reject = (status, message) => jsonResponse({ error: { message } }, status);
 const exaOk = (urls) => ok({ results: urls.map((url) => ({ url })) });
 const parallelOk = (urls) => ok({ results: urls.map((url) => ({ url, excerpts: ["s"] })) });
-const mcpOk = (payload) => new Response(payload, { status: 200, headers: { "content-type": "text/event-stream" } });
+const mcpOk = (payload, sessionId = null) =>
+	new Response(payload, {
+		status: 200,
+		headers: { "content-type": "text/event-stream", ...(sessionId === null ? {} : { "mcp-session-id": sessionId }) },
+	});
 const initOk = () => mcpOk('{"jsonrpc":"2.0","id":1,"result":{}}');
 const toolOk = (text) =>
 	mcpOk(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text }] } }));
@@ -207,6 +211,19 @@ test("boundary: cache ttl clamps defensively to the default", () => {
 		{ enabled: true, cache: { enabled: true, ttlSeconds: "soon" }, providers: [exaEntry()] },
 	);
 	assert.equal(opts.ttlSeconds, 60);
+});
+
+test("boundary: cache ttl clamps to the documented 1-86400 range", () => {
+	const high = pkg.resolveOptions(
+		{ get: () => void 0 },
+		{ enabled: true, cache: { enabled: true, ttlSeconds: 999999 }, providers: [exaEntry()] },
+	);
+	const low = pkg.resolveOptions(
+		{ get: () => void 0 },
+		{ enabled: true, cache: { enabled: true, ttlSeconds: 0 }, providers: [exaEntry()] },
+	);
+	assert.equal(high.ttlSeconds, 86400);
+	assert.equal(low.ttlSeconds, 60);
 });
 
 test("boundary: unknown provider ids are dropped without crashing the section", () => {
@@ -506,6 +523,25 @@ test("boundary: close awaits a rotated Agent's delayed close", async () => {
 	assert.equal(closed, 1);
 });
 
+test("boundary: a closed PinnedTransport rejects new fetches without creating an Agent", async () => {
+	const { PinnedTransport } = await import("../lib/host/transport.js");
+	let calls = 0;
+	const transport = new PinnedTransport(async () => {
+		calls += 1;
+		return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+	});
+	await transport.close();
+	await assert.rejects(
+		transport.fetch(
+			{ url: "https://public.example", hostname: "public.example", address: "93.184.216.34", family: 4 },
+			{},
+		),
+		/transport is closed/u,
+	);
+	assert.equal(calls, 0);
+	assert.equal(transport.dispatchers.size, 0);
+});
+
 test("boundary: proxied route keeps DSH dispatcher instead of direct pin", async () => {
 	const { installProxyFromEnvironment, proxyRouteFor } = await import("@deepseek-ai/dsh-http-proxy");
 	const disposeProxy = await installProxyFromEnvironment(
@@ -533,6 +569,70 @@ test("boundary: proxied route keeps DSH dispatcher instead of direct pin", async
 	}
 });
 
+test("boundary: proxied route skips local DNS preflight for split-DNS environments", async () => {
+	const { installProxyFromEnvironment } = await import("@deepseek-ai/dsh-http-proxy");
+	const disposeProxy = await installProxyFromEnvironment(
+		{ get: (name) => (name === "HTTPS_PROXY" ? { value: "http://proxy.example:3128" } : undefined) },
+		() => {},
+	);
+	try {
+		const { umbrella } = makeUmbrella(
+			{
+				enabled: true,
+				endpointResolver: async () => {
+					throw new Error("local DNS unavailable");
+				},
+				providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+			},
+			{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+		);
+		const result = await withFetch(
+			async () => exaOk(["https://proxied.example/"]),
+			() => umbrella.search({ query: "proxied" }),
+		);
+		assert.equal(result.sources[0].url, "https://proxied.example/");
+	} finally {
+		await disposeProxy();
+	}
+});
+
+test("boundary: dual-stack DNS keeps every validated address for connection fallback", async () => {
+	const addresses = ["2606:4700:4700::1111", "93.184.216.34"];
+	const { umbrella } = makeUmbrella(
+		{
+			enabled: true,
+			endpointResolver: async () => addresses,
+			providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+		},
+		{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+	);
+	let dispatcher;
+	await withFetch(
+		async (_url, init) => {
+			dispatcher = init.dispatcher;
+			return exaOk([]);
+		},
+		() => umbrella.search({ query: "dual" }),
+	);
+	const optionsSymbol = Object.getOwnPropertySymbols(dispatcher).find((symbol) => symbol.description === "options");
+	const connect = dispatcher[optionsSymbol].connect;
+	assert.equal(connect.autoSelectFamily, true);
+	await new Promise((resolve, reject) =>
+		connect.lookup("public.example", { all: true }, (error, result) => {
+			if (error) return reject(error);
+			assert.deepEqual(
+				result.map((entry) => [entry.address, entry.family]),
+				[
+					["2606:4700:4700::1111", 6],
+					["93.184.216.34", 4],
+				],
+			);
+			resolve();
+		}),
+	);
+	await umbrella.close();
+});
+
 test("boundary: anonymous MCP may use public HTTP when its resolver policy allows it", async () => {
 	const entry = exaEntry({
 		paid: { enabled: false, baseURL: "https://api.exa.ai" },
@@ -554,6 +654,135 @@ test("boundary: anonymous MCP may use public HTTP when its resolver policy allow
 		() => umbrella.search({ query: "q" }),
 	);
 	assert.equal(result.sources[0].url, "https://http.example/");
+});
+
+test("boundary: MCP sends its protocol header and closes a returned session", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({
+		enabled: true,
+		endpointResolver: async () => ["93.184.216.34"],
+		providers: [entry],
+	});
+	const calls = [];
+	await withFetch(
+		async (_url, init) => {
+			const body = init.body === undefined ? undefined : JSON.parse(init.body);
+			calls.push({ method: init.method, methodName: body?.method, headers: init.headers });
+			if (init.method === "DELETE") return new Response(null, { status: 204 });
+			if (body?.method === "initialize") return mcpOk('{"jsonrpc":"2.0","id":1,"result":{}}', "session-1");
+			return toolOk("Title: S\nURL: https://session.example/\n");
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.deepEqual(
+		calls.map((call) => call.method),
+		["POST", "POST", "DELETE"],
+	);
+	for (const call of calls) assert.equal(call.headers["MCP-Protocol-Version"], pkg.MCP_PROTOCOL_VERSION);
+	assert.equal(calls[1].headers["mcp-session-id"], "session-1");
+	assert.equal(calls[2].headers["mcp-session-id"], "session-1");
+});
+
+test("boundary: failed MCP responses cancel an unconsumed response body", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] });
+	let cancelled = 0;
+	const response = new Response("server failure", { status: 503 });
+	const body = response.body;
+	assert.ok(body !== null);
+	const originalCancel = body.cancel.bind(body);
+	body.cancel = async (...args) => {
+		cancelled += 1;
+		return originalCancel(...args);
+	};
+	const error = await withFetch(
+		() => response,
+		() => settle(umbrella.search({ query: "q" })),
+	);
+	assert.ok(error !== null);
+	assert.match(error.message, /HTTP 503/u);
+	assert.equal(cancelled, 1);
+});
+
+test("boundary: MCP cleanup runs after an initialize session is assigned but its body is malformed", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] });
+	const calls = [];
+	const error = await withFetch(
+		async (_url, init) => {
+			calls.push(init.method);
+			if (init.method === "DELETE") return new Response(null, { status: 204 });
+			return new Response("not json", {
+				status: 200,
+				headers: { "content-type": "text/event-stream", "mcp-session-id": "session-bad" },
+			});
+		},
+		() => settle(umbrella.search({ query: "q" })),
+	);
+	assert.equal(error.code, "WEB_PROVIDER_ERROR");
+	assert.deepEqual(calls, ["POST", "DELETE"]);
+});
+
+test("boundary: MCP cleanup runs when cancellation lands after the initialize response is assigned a session", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] });
+	const controller = new AbortController();
+	const calls = [];
+	const error = await withFetch(
+		async (_url, init) => {
+			if (init.method === "DELETE") {
+				calls.push("DELETE");
+				return new Response(null, { status: 204 });
+			}
+			const body = JSON.parse(init.body);
+			calls.push(body.method);
+			controller.abort();
+			return mcpOk('{"jsonrpc":"2.0","id":1,"result":{}}', "session-cancel");
+		},
+		() => settle(umbrella.search({ query: "q" }, controller.signal)),
+	);
+	assert.equal(error.code, "WEB_ABORTED");
+	assert.deepEqual(calls, ["initialize", "DELETE"]);
+});
+
+test("boundary: a hanging MCP session cleanup never blocks a successful search", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] });
+	const result = await withFetch(
+		async (_url, init) => {
+			if (init.method === "DELETE") return new Promise(() => {});
+			const body = JSON.parse(init.body);
+			if (body.method === "initialize") return mcpOk('{"jsonrpc":"2.0","id":1,"result":{}}', "session-slow");
+			return toolOk("Title: Q\nURL: https://quick.example/\n");
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.sources[0].url, "https://quick.example/");
 });
 
 // ---- sequential-chain boundaries -------------------------------------------

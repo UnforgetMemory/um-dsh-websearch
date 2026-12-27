@@ -52,15 +52,33 @@ async function readResponseText(response: Response, providerName: string, signal
 	throw new WebError(`${providerName} response body is not a readable standard Response`, "WEB_PROVIDER_ERROR");
 }
 
+/** Release an unconsumed standard Response body on status/error paths. */
+async function cancelResponseBody(response: Response): Promise<void> {
+	if (response.body !== null) await response.body.cancel().catch(() => {});
+}
+
 /** Parse JSON from a bounded standard Response body. */
 async function readResponseJson<T>(response: Response, providerName: string, signal?: AbortSignal): Promise<T> {
 	return JSON.parse(await readResponseText(response, providerName, signal)) as T;
 }
 
 /** Owns DNS-pinned undici Agents and preserves DSH proxy routing. */
+function endpointAddresses(endpoint: PinnedEndpoint): readonly { address: string; family: 4 | 6 }[] {
+	return endpoint.addresses ?? [{ address: endpoint.address, family: endpoint.family }];
+}
+function sameAddressSet(left: PinnedEndpoint, right: PinnedEndpoint): boolean {
+	const key = (endpoint: PinnedEndpoint) =>
+		endpointAddresses(endpoint)
+			.map(({ address, family }) => `${family}:${address}`)
+			.sort()
+			.join("|");
+	return key(left) === key(right);
+}
 class PinnedTransport {
 	private dispatchers = new Map<string, CachedDispatcher>();
 	private retiredClosures = new Set<Promise<unknown>>();
+	private closed = false;
+	private closePromise: Promise<void> | undefined;
 	private transport: OwnedFetch;
 	constructor(transport: OwnedFetch = defaultOwnedFetch) {
 		this.transport = transport;
@@ -69,8 +87,7 @@ class PinnedTransport {
 		const origin = new URL(endpoint.url).origin;
 		const cached = this.dispatchers.get(origin);
 		if (cached !== void 0) {
-			if (cached.endpoint.address === endpoint.address && cached.endpoint.family === endpoint.family)
-				return cached.dispatcher;
+			if (sameAddressSet(cached.endpoint, endpoint)) return cached.dispatcher;
 			this.dispatchers.delete(origin);
 			const closing = cached.dispatcher.close().catch(() => {});
 			this.retiredClosures.add(closing);
@@ -85,12 +102,17 @@ class PinnedTransport {
 				family?: number,
 			) => void,
 		): void => {
-			if (options?.all === true) callback(null, [{ address: endpoint.address, family: endpoint.family }]);
+			if (options?.all === true)
+				callback(
+					null,
+					endpointAddresses(endpoint).map(({ address, family }) => ({ address, family })),
+				);
 			else callback(null, endpoint.address, endpoint.family);
 		};
 		const dispatcher = new Agent({
 			connect: {
 				lookup: lookupPinned,
+				autoSelectFamily: endpointAddresses(endpoint).length > 1,
 				...(new URL(endpoint.url).protocol === "https:" ? { servername: endpoint.hostname } : {}),
 			},
 		});
@@ -98,17 +120,23 @@ class PinnedTransport {
 		return dispatcher;
 	}
 	fetch(endpoint: PinnedEndpoint, init: RequestInit, requestUrl = endpoint.url): Promise<Response> {
+		if (this.closed) return Promise.reject(new WebError("web search transport is closed", "WEB_ABORTED"));
 		const route = proxyRouteFor(new URL(requestUrl));
 		const dispatcher = route.proxied ? route.dispatcher : this.dispatcherFor(endpoint);
 		return this.transport(requestUrl, { ...init, dispatcher });
 	}
 	async close(): Promise<void> {
+		if (this.closePromise !== undefined) return this.closePromise;
+		this.closed = true;
 		const dispatchers = [...this.dispatchers.values()].map(({ dispatcher }) => dispatcher);
 		this.dispatchers.clear();
 		const retired = [...this.retiredClosures];
 		this.retiredClosures.clear();
-		await Promise.allSettled([...dispatchers.map((dispatcher) => dispatcher.close()), ...retired]);
+		this.closePromise = Promise.allSettled([...dispatchers.map((dispatcher) => dispatcher.close()), ...retired]).then(
+			() => undefined,
+		);
+		await this.closePromise;
 	}
 }
 
-export { PinnedTransport, defaultOwnedFetch, readResponseText, readResponseJson };
+export { PinnedTransport, cancelResponseBody, defaultOwnedFetch, readResponseText, readResponseJson };

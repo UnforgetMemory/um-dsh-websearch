@@ -1585,6 +1585,31 @@ test("source timeout: the schema default stays inside the host web_search budget
 	);
 });
 
+test("source timeout: sequential all-timeout keeps the WEB_ABORTED classification", async () => {
+	const config = {
+		enabled: true,
+		defaultProvider: "exa",
+		providers: [exaEntry(), parallelEntry()],
+		sourceTimeoutSeconds: 10,
+	};
+	const { umbrella } = makeUmbrella(config, {
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
+	});
+	umbrella.sourceTimeoutMs = 20;
+	const error = await withFetch(
+		async () => new Promise(() => {}),
+		() =>
+			umbrella.search({ query: "q" }).then(
+				() => null,
+				(failure) => failure,
+			),
+	);
+	assert.equal(error.code, "WEB_ABORTED");
+	assert.equal(error.timedOut, true);
+	assert.match(error.message, /every source/u);
+});
+
 test("search budget: a hung head source gives the next provider a turn within the total budget", async () => {
 	const config = {
 		enabled: true,

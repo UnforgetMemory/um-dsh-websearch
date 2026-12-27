@@ -101,9 +101,12 @@ function combinedFailure(errors: readonly unknown[], prefix: string): WebError {
  * cancellation does — nothing was wrong with the request — and kept `timedOut`
  * so an enclosing chain may still degrade from it.
  */
-function combinedTimeouts(errors: readonly DegradableWebError[]): DegradableWebError {
+function combinedTimeouts(
+	errors: readonly DegradableWebError[],
+	scope = "every concurrent source",
+): DegradableWebError {
 	const joined = errors.map((error) => error?.message ?? String(error)).join("; ");
-	const combined = new WebError(`web search failed on every concurrent source (${joined})`, "WEB_ABORTED", {
+	const combined = new WebError(`web search failed on ${scope} (${joined})`, "WEB_ABORTED", {
 		cause: errors.at(-1),
 	}) as DegradableWebError;
 	combined.timedOut = true;

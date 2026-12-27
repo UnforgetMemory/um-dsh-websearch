@@ -39,5 +39,5 @@ test("nextVersion is monotonic against a backdated clock", () => {
 test("version CLI preflight finds every tracked source and generated VERSION constant", () => {
 	const cli = fileURLToPath(new URL("../scripts/dev-version.mjs", import.meta.url));
 	const output = execFileSync(process.execPath, [cli, "--check"], { encoding: "utf8" });
-	assert.match(output, /version chain ok \(0\.11\.0\)/u);
+	assert.match(output, /version chain ok \(0\.11\.1\)/u);
 });
