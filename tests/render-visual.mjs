@@ -390,7 +390,7 @@ SettingsFormModel.prototype.actions = function () {
   return {
     edit: function (field, text) { self.stage(field, { text: text, clear: false }); },
     resetField: function (field) { self.stage(field, { text: self.specs[field].format(self.scope.getSnapshot().base ? self.scope.getSnapshot().base[field] : undefined), clear: true }); },
-    save: function () { return self.save(); },
+    save: function () { void self.save(); },
     discard: function () {
       if (Object.keys(self.staged).length === 0 && !self.failed) return;
       self.staged = {};
@@ -784,7 +784,7 @@ window.__testLog = {
     R.setProps(rootProps);
   },
   edit: function (field, text) { rootProps.edit(field, text); },
-  save: function () { return rootProps.save(); },
+  save: function () { rootProps.save(); },
   discard: function () { return rootProps.discard(); },
   ready: false
 };
@@ -817,7 +817,7 @@ function mountCard() {
     t: t,
     edit: function (field, text) { entry.descriptor.inject().edit(field, text); R.rerender(); },
     resetField: function (field) { entry.descriptor.inject().resetField(field); R.rerender(); },
-    save: function () { return entry.descriptor.inject().save(); },
+    save: function () { entry.descriptor.inject().save(); },
     discard: function () { entry.descriptor.inject().discard(); R.rerender(); },
     // The card's snapshot store publishes through this hook, so the
     // subscription must schedule a re-render: a staged edit only shows up once
