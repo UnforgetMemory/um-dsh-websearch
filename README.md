@@ -46,7 +46,7 @@
 - **🤖 DeepSeek 官方接入** — 伞内使用 Anthropic 兼容 Messages 协议和插件自有 pinned transport，从不以官方 id 注册，`WEB_DUPLICATE_PROVIDER` 永不触发
 - **🔒 凭据安全（`UM_WS_` 命名空间）** — 配置只存引用名，密钥本体留在凭据库或环境变量；引用默认带 `UM_WS_` 前缀与官方包隔离，旧引用值一次性拷贝迁移且**绝不删除**
 - **🎨 官方 primitives 设置卡** — 卡片整体重建在 DSH 官方 `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField` 之上：插件页行内直接渲染总开关、默认源、并发、单源最久等待、缓存与 provider 列表，密钥值经官方凭据接口写入凭据库，密钥字面量绝不落设置文件
-- **🛡️ 写前双闸校验** — 宿主侧按 `this` / 首参 fiber 的 `Config` 身份与插件名双重限定本插件行的预持久化瀑布 + 客户端保存前镜像校验：被拒绝的写入不会落盘，非法候选在离开浏览器前即被双语警示拦下，不会出现部分落盘
+- **🛡️ 写前双闸校验** — 宿主侧按 `this` / 首参 fiber 的 `Config` 身份与插件名双重限定本插件行的预持久化瀑布 + 客户端保存前镜像校验：客户端校验拒绝或凭据写失败时 section 不提交；凭据成功后 section 失败仍可能留下已保存凭据，界面会保留失败状态
 
 <a id="sources"></a>
 
@@ -60,7 +60,7 @@
 
 <small>
 MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；Parallel 端在 `initialize` 后额外发送 `notifications/initialized`。
-结果片段双上限：请求侧 700 字符、本地留存 800 字符。REST 请求构造器在发送前截断 `numResults`（Exa / Parallel 均为 1–10）。
+结果片段双上限：请求侧 700 字符、本地留存 800 字符；响应体、URL、标题、日期和错误详情也有边界。REST 请求构造器在发送前截断 `numResults`（Exa 1–10，Parallel 1–20），宿主返回前仍会按 `maxResults` 再次截断。
 </small>
 
 <a id="requirements"></a>
@@ -147,6 +147,8 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | `cache.enabled` | `false` | 内存结果缓存开关 |
 | `cache.ttlSeconds` | `60` | 缓存保鲜时长（1–86400 秒） |
 | `sourceTimeoutSeconds` | `24` | 单个数据源最长允许耗时，超时即放弃该次尝试（10–3600 秒；整次搜索默认预算 55 秒） |
+| `providers[]` | 最多 8 个 | 防止配置错误放大搜索请求数 |
+| `keys[]` | 每个 provider 最多 8 把 | 顺序回退每次搜索最多 16 次 attempt；401/403 key 会短暂冷却，429/5xx provider 会短暂冷却 |
 
 ### 🧱 Provider（`providers[]`，数组索引 = 优先级）
 
@@ -167,7 +169,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 
 > 🔒 自定义付费端点必须使用 HTTPS；匿名 MCP 可使用显式允许的公共 HTTP(S) 端点。字面量回环、私网、link-local、metadata、DNS 解析到私网和非 HTTP(S) 地址会在运行时拒绝，直接连接会固定到预检地址且禁止重定向。代理路径遵循 DSH 的出站代理策略，代理本身必须可信。
 
-> 部署边界：使用代理时，代理可以代表请求方解析目标地址；请在 DSH 出站代理或网络防火墙继续配置目标 allowlist。
+> 部署边界：使用代理时，代理可以代表请求方解析目标地址；请在 DSH 出站代理或网络防火墙继续配置目标 allowlist。端点中的 userinfo、IPv6 组播地址和其他特殊地址会被拒绝。直连 pinned Agent 默认 5 分钟刷新，DNS 预检地址变化会立即重建。
 
 > 📌 **手写数组的注意点**：数组元素不能声明 volatile（schemastery 限制），所以 `providers` 是**整数组** volatile、`cache` 是**整对象** volatile，设置服务只能整体写入 —— 手工在 profile patch 里改 provider 列表时请一次写全整个数组。
 
@@ -211,7 +213,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 
 <small>「调用方取消」与「单源超时」都是 `WEB_ABORTED`，但语义不同：前者是整次搜索停止（终态），后者只说明**这一次尝试**没救了，链会换下一个档位/数据源继续。两者都不进缓存；此外并发模式下只要有源因超时被放弃，本次合并结果整体不进缓存（部分答案不该被钉死整个 TTL）。</small>
 
-<small>DeepSeek 官方档不暴露 HTTP 状态，按其官方类的消息形态做三档分类：消息含 `(HTTP NNN)` 时按上表判定；已知不可降级形态（无 `web_search_tool_result`、unprocessable body、`search request failed`、`credential resolution failed`）不降级。</small>
+<small>DeepSeek Messages adapter 直接按 HTTP status 分类；无 `web_search_tool_result`、unprocessable body、`search request failed`、`credential resolution failed` 等契约错误不降级。并发模式只要有 sibling 失败、超时或调用方提前取消，合并结果都会标记 partial 并跳过缓存。</small>
 
 <a id="credentials"></a>
 
@@ -234,7 +236,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | 搜索返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` | 总开关关闭。`web` 行已指向本插件，`enabled` 为 `false` 时不回退其他后端；在设置卡开启 `enabled` |
 | `web_fetch` 报 `WEB_PROVIDER_AMBIGUOUS` | profile 的 `web` 行 `fetchProvider` 被漏写删除（patch 整体替换语义）。写全需保留的键（含 `fetchProvider: http`） |
 | 未配置 `searchProvider` 时搜索报 `WEB_PROVIDER_AMBIGUOUS` 或选到官方源 | 0.4 seam 在未配置 `searchProvider` 时先选当前模型路由偏好的可用官方源（`deepseek-official` 或 `deepseek-search-api`），再选唯一可用源，多可用且无路由偏好源时抛 `WEB_PROVIDER_AMBIGUOUS`。本插件还注册 `um-web-search` 与共享可用性的兼容别名 `exa`，因此只启用本插件时也可能出现两个可用 id；本 bundle 已默认写 `searchProvider: um-web-search`，手工挂载或改回自动选择时需按需显式写该键 |
-| 设置卡保存被拒并弹出双语警示 | 客户端写前校验拦下了非法候选（重复 / 空白的 provider id、重复 / 非法的 key 引用、越界并发、不在列表中的默认源）。按提示修正后重试 —— 被拒保存不会部分落盘 |
+| 设置卡保存被拒并弹出双语警示 | 客户端写前校验拦下了非法候选（重复 / 空白的 provider id、重复 / 非法的 key 引用、越界并发、不在列表中的默认源）。按提示修正后重试；凭据写失败时 section 不提交，凭据成功后 section 失败仍可能留下已保存凭据 |
 | 参数编辑被拒或保存后提示参数无效 | 数字、布尔值或 JSON 参数无法还原为原有类型；修正输入后再保存，卡片会保留草稿而不会写入字符串 |
 | 自定义端点显示不可用 | 端点必须是 HTTP(S) 地址；字面量回环、私网、link-local、metadata 和非 HTTP(S) 目标会被拒绝。需要内网服务时使用受控公网网关 |
 | 已存 `providers` 显示为内置默认并带双语警示 | 存的值是对象而非数组（旧格式或其他插件写入）。卡片以内置三源回退渲染，并拒绝保留该形状的保存 |
@@ -409,6 +411,8 @@ pnpm dev:version:reset    # 还原为基版
 | [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | 单源最久等待（默认 5 分钟，可配置 10–3600s）：竞速式截断、不残留计时器 |
 | [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | DSH 0.4.0-alpha.1 单轨适配：`remote:credentials` 关联服务键、`>=0.4.0-alpha.1 <0.5.0-0` 窗口与 0.4 依赖族基线 |
 | [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) | DSH 0.4.0-alpha.2 / Cordis 4.2.2-alpha.4 / Schemastery 3.20.2-alpha.4 对齐与 TypeScript-first 迁移：`src/index.ts`、`src/client.ts` 为源码，TypeScript 7.1.2 构建到 `lib/*.js` |
+| [ADR-0016](./.um.agents/constraints/ADR-0016-secure-transport-search-budget.md) | pinned transport、端点安全、单源/总搜索预算与 partial 结果边界 |
+| [ADR-0017](./.um.agents/constraints/ADR-0017-runtime-lifecycle-and-save-semantics.md) | dispatcher TTL、失败 cooldown、凭据优先保存与跨远程边界的非原子语义 |
 | [Parallel 接口调研档案](./.um.agents/constraints/parallel-search-research.md) | Parallel REST / MCP 的形态对照、与 Exa 的差异与风险点 |
 | [硬编码语义索引](./.um.agents/constraints/hardcode-index.md) | 全部硬编码值的短路径登记表，升级时按短路径逐处同步 |
 

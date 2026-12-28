@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
 ### Changed
 
 - **DSH 0.4.0-alpha.2 support window and TypeScript-first sources (ADR-0015).**
@@ -15,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `schemastery` peer is `>=3.20.2-alpha.4 <4`. Development pins, workspace
   overrides, and the pnpm release-age whitelist move to `0.4.0-alpha.2` /
   `cordis` `4.2.2-alpha.4` / `schemastery` `3.20.2-alpha.4` as one exact family.
-  The unreleased package line remains `0.10.0`; DSH 0.3.x hosts stay on 0.9.0,
+  The package line is `0.11.0`; DSH 0.3.x hosts stay on 0.9.0,
   and DSH 0.4.0-alpha.1 is outside this single-track window.
 - **TypeScript 7.1.2 is now the source toolchain.** Host `src/index.ts` and
   browser `src/client.ts` are the maintenance sources; `pnpm typecheck` runs
@@ -32,6 +34,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bounded search and credential state.** Client credential references now use the
+  same trim contract as the Host; ready checks wait for the final credential probe;
+  known-missing keys no longer block later providers; provider/key counts and
+  sequential fallback attempts are bounded; and concurrent merges with a failed
+  sibling no longer enter the cache.
+- **Transport and output boundaries.** Endpoint userinfo and IPv6 multicast
+  destinations are rejected, query and result fields are bounded, response bodies
+  have a byte ceiling, sequential results enforce `maxResults`, and MCP/REST/
+  DeepSeek error text is truncated before it reaches the model-facing surface.
+- **Failure cooldown and save ordering (ADR-0017).** Pinned direct Agents expire
+  after five minutes or rebuild when DNS changes; auth/server failures briefly cool
+  provider-scoped keys or providers; mixed settings saves write credentials before
+  section mutations and report credential failure without committing the other settings.
+- **Cancellation and input hardening.** Endpoint preflight, response readers, MCP
+  source URLs, injected settings drafts, and stale credential searches now honor
+  abort/strict boundary checks; unsupported or malformed values are rejected before
+  they can dispatch or overwrite configuration. Credential refs are scoped by
+  provider for cooldown, and section saves keep the draft revision fence.
 - **Client `inject` keeps the `:` associated service key** (`remote:credentials`
   instead of `remote.credentials`, per the DSH 0.4.0-alpha.1
   `cordis-associate-colon` guide carried forward into alpha.2). Property access

@@ -46,7 +46,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 - **🤖 DeepSeek Official integration** — the umbrella uses an Anthropic-compatible Messages adapter over its pinned transport and never registers under the official id, so `WEB_DUPLICATE_PROVIDER` cannot fire
 - **🔒 Credential safety (`UM_WS_` namespace)** — the configuration stores reference names only; key literals stay in the credential store or the environment. References default to the `UM_WS_` prefix, isolated from the official packages, and legacy values are copied once and **never deleted**
 - **🎨 Official-primitives settings card** — the card is rebuilt on DSH's own `SettingsForm` / `SettingsFormModel` / `SettingsValueField` / `SettingsSecretField`: the Plugins page row renders the master switch, default provider, concurrency, per-source max wait, cache, and provider list in place, key values are written through the official credentials interface, and key literals never land in the settings document
-- **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by the `Config` identity on either `this` or the first-argument fiber, plus the plugin name) plus a client-side mirror before save: a rejected write never reaches disk, and a doomed candidate is stopped before it leaves the browser with a bilingual warning — never a partial save
+- **🛡️ Pre-write validation, twice** — a pre-persist waterfall scoped to this plugin's rows on the Host (matched by the `Config` identity on either `this` or the first-argument fiber, plus the plugin name) plus a client-side mirror before save: client validation or credential failure prevents the section write; if credentials succeed but the section later fails, the credential may remain saved and the UI keeps the failure state visible
 
 <a id="sources"></a>
 
@@ -60,7 +60,7 @@ English　·　[🇨🇳 简体中文](./README.md)
 
 <small>
 MCP transport speaks protocol version `2025-06-18` (JSON-RPC over streamable HTTP); the Parallel side additionally sends `notifications/initialized` after `initialize`.
-Snippet caps are twofold: 700 characters on the request side, 800 characters retained locally. The REST request builder clamps `numResults` before sending (1–10 for both Exa and Parallel).
+Snippet caps are twofold: 700 characters on the request side, 800 characters retained locally; response bodies, URLs, titles, dates, and error details are bounded too. The REST request builder clamps `numResults` before sending (1–10 for Exa, 1–20 for Parallel), and the Host caps the final result to `maxResults`.
 </small>
 
 <a id="requirements"></a>
@@ -147,6 +147,8 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 | `cache.enabled` | `false` | In-memory result cache switch |
 | `cache.ttlSeconds` | `60` | How long one cached result stays fresh (1–86400 seconds) |
 | `sourceTimeoutSeconds` | `24` | How long one source may take before that attempt is abandoned (10–3600 seconds; default total search budget 55 seconds) |
+| `providers[]` | at most 8 | Prevents a malformed configuration from multiplying requests |
+| `keys[]` | at most 8 per provider | Sequential fallback stops after 16 attempts per search; 401/403 cool a key briefly and 429/5xx cool a provider briefly |
 
 ### 🧱 Providers (`providers[]`, array index = priority)
 
@@ -167,7 +169,7 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 
 > 🔒 Custom paid endpoints must use HTTPS. Anonymous MCP may use an explicitly allowed public HTTP(S) endpoint. Literal loopback, private, link-local, metadata, DNS-resolved private addresses, and non-HTTP(S) destinations are rejected at runtime; direct connections pin the preflight address and never follow redirects. Proxied routes follow DSH's outbound proxy policy, so the proxy must be trusted.
 
-> Deployment boundary: a proxy may resolve targets on behalf of the request. Keep the target allowlist in the DSH egress proxy or network firewall.
+> Deployment boundary: a proxy may resolve targets on behalf of the request. Keep the target allowlist in the DSH egress proxy or network firewall. Endpoint userinfo, IPv6 multicast addresses, and other special addresses are rejected. Direct pinned Agents refresh after five minutes and rebuild immediately when the DNS preflight address changes.
 
 > 📌 **Writing the array by hand** — array elements cannot be declared volatile (a schemastery constraint), so `providers` is volatile as a **whole array** and `cache` as a **whole object**; the settings service only writes them wholesale. Write the entire array when editing the provider list in a profile patch.
 
@@ -211,7 +213,7 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 
 <small>A caller cancellation and a per-source timeout both surface as `WEB_ABORTED` but mean different things: the first stops the whole search, the second only says this one attempt is hopeless and the chain moves on to the next tier or provider. Neither is cached, and a concurrent search that lost a source to the ceiling skips the cache entirely — a partial answer must not be pinned for a whole TTL.</small>
 
-<small>The DeepSeek Official tier exposes no HTTP status, so it uses a three-way classification over the official class's message shape: a message containing `(HTTP NNN)` is judged by the table above; known non-degradable shapes (no `web_search_tool_result`, unprocessable body, `search request failed`, `credential resolution failed`) never degrade.</small>
+<small>The DeepSeek Messages adapter classifies HTTP statuses directly; contract failures such as no `web_search_tool_result`, an unprocessable body, `search request failed`, or `credential resolution failed` never degrade. In concurrent mode, any sibling failure, timeout, or caller cancellation marks the merged result partial and skips the cache.</small>
 
 <a id="credentials"></a>
 
@@ -234,7 +236,7 @@ Every enabled source (provider × tier, one strategy-first key per tier) enters 
 | Searches answer `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` | The master switch is off. The `web` row already points at this plugin, and `enabled: false` does not fall back to another backend — turn `enabled` on in the settings card |
 | `web_fetch` fails with `WEB_PROVIDER_AMBIGUOUS` | The profile's `web` row lost its `fetchProvider` (the patch-replaces-whole-config semantics). Restate every key you want to keep (including `fetchProvider: http`) |
 | With no `searchProvider` set, search either reports `WEB_PROVIDER_AMBIGUOUS` or picks an official provider | On 0.4, without a configured `searchProvider` the seam first prefers the usable route-assigned official provider (`deepseek-official` or `deepseek-search-api`), then a single usable provider, and throws `WEB_PROVIDER_AMBIGUOUS` only when several are usable and no route preference matches. This plugin also registers `um-web-search` and the compatibility alias `exa` over the same availability state, so enabling only this plugin can itself produce two usable ids; this bundle already writes `searchProvider: um-web-search`, and hand-mounted rows must set `searchProvider` explicitly if they do not want route-aware selection |
-| A settings-card save is refused with a bilingual warning | The client-side pre-write validation stopped a doomed candidate (duplicate or blank provider ids, duplicate or invalid key references, an out-of-range concurrency, a default provider that names nothing). Fix it as shown and retry — a refused save never lands partially |
+| A settings-card save is refused with a bilingual warning | The client-side pre-write validation stopped a doomed candidate (duplicate or blank provider ids, duplicate or invalid key references, an out-of-range concurrency, a default provider that names nothing). Fix it as shown and retry; credential failure prevents the section write, while a later section failure may leave a credential that was already saved |
 | A parameter edit is refused or marked invalid | A number, boolean, or JSON parameter could not be restored to its stored type; correct the input and save again. The card keeps the draft instead of writing a string |
 | A custom endpoint is unavailable | Endpoints must use HTTP(S); literal loopback, private, link-local, metadata, and non-HTTP(S) destinations are rejected. Expose a private service through a controlled public gateway |
 | The stored `providers` shows the built-in defaults plus a bilingual warning | The stored value is an object rather than an array (an older format or a foreign writer). The card renders the built-in fallback and refuses a save that would leave that shape standing |
@@ -411,6 +413,8 @@ The dependency window narrows to `>=0.2.0-rc.1 <0.3.0` (the 0.1.7 family is no l
 | [ADR-0013](./.um.agents/constraints/ADR-0013-source-timeout.md) | Per-source ceiling (5 min default, configurable 10-3600 s): raced enforcement, no leaked timer |
 | [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) | Single-track DSH 0.4.0-alpha.1 adaptation: `remote:credentials` associated service key, the `>=0.4.0-alpha.1 <0.5.0-0` window, and the 0.4 dependency baseline |
 | [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md) | DSH 0.4.0-alpha.2 / Cordis 4.2.2-alpha.4 / Schemastery 3.20.2-alpha.4 alignment and the TypeScript-first migration: `src/index.ts` and `src/client.ts` are the sources, TypeScript 7.1.2 builds `lib/*.js` |
+| [ADR-0016](./.um.agents/constraints/ADR-0016-secure-transport-search-budget.md) | Pinned transport, endpoint safety, source/total search budgets, and partial-result boundaries |
+| [ADR-0017](./.um.agents/constraints/ADR-0017-runtime-lifecycle-and-save-semantics.md) | Dispatcher TTL, failure cooldowns, credential-first saves, and non-atomic cross-remote semantics |
 | [Parallel API research dossier](./.um.agents/constraints/parallel-search-research.md) | The Parallel REST / MCP shape, its differences from Exa, and the open risks |
 | [Hardcoded-semantics index](./.um.agents/constraints/hardcode-index.md) | Every hardcoded value with a short path, to be synced one by one on upgrade |
 
