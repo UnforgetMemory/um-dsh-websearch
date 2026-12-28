@@ -824,6 +824,103 @@ test("ordered keys: a server rejection on K1 advances to K2", async () => {
 	assert.equal(result.sources[0].url, "https://k2.example/");
 });
 
+test("ordered keys: an auth failure cools the rejected key for the next search", async () => {
+	const entry = exaEntry();
+	entry.keys = [
+		{ ref: "UM_WS_KEY_ONE", enabled: true, allowFreeToPaid: false, allowPaidToFree: false },
+		{ ref: "UM_WS_KEY_TWO", enabled: true, allowFreeToPaid: false, allowPaidToFree: false },
+	];
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, providers: [entry] },
+		{ UM_WS_KEY_ONE: { value: "key-1" }, UM_WS_KEY_TWO: { value: "key-2" } },
+	);
+	const headers = [];
+	await withFetch(
+		async (_url, init) => {
+			headers.push(init.headers["x-api-key"]);
+			if (init.headers["x-api-key"] === "key-1") return jsonReject(401, "K1 rejected");
+			return exaResults([]);
+		},
+		async () => {
+			await umbrella.search({ query: "one" });
+			await umbrella.search({ query: "two" });
+		},
+	);
+	assert.deepEqual(headers, ["key-1", "key-2", "key-2"]);
+});
+
+test("cross-provider: a server failure cools the provider for the next search", async () => {
+	const config = { enabled: true, defaultProvider: "exa", providers: [exaEntry(), parallelEntry()] };
+	const { umbrella } = makeUmbrella(config, {
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
+	});
+	const hits = [];
+	await withFetch(
+		async (url) => {
+			hits.push(String(url));
+			if (String(url).includes("exa")) return jsonReject(503, "exa down");
+			return parallelResults(["https://p.example/"]);
+		},
+		async () => {
+			await umbrella.search({ query: "one" });
+			await umbrella.search({ query: "two" });
+		},
+	);
+	assert.deepEqual(hits, [
+		"https://api.exa.ai/search",
+		"https://api.parallel.ai/v1/search",
+		"https://api.parallel.ai/v1/search",
+	]);
+});
+
+test("cross-provider: shared refs keep key cooldown scoped to the provider", async () => {
+	const exa = exaEntry({ keys: [{ ref: "SHARED", enabled: true, allowFreeToPaid: false, allowPaidToFree: false }] });
+	const parallel = parallelEntry({
+		keys: [{ ref: "SHARED", enabled: true, allowFreeToPaid: false, allowPaidToFree: false }],
+	});
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, defaultProvider: "exa", providers: [exa, parallel] },
+		{ SHARED: { value: "shared-key" } },
+	);
+	const hits = [];
+	const result = await withFetch(
+		async (url) => {
+			hits.push(String(url));
+			if (String(url).includes("exa")) return jsonReject(401, "exa bad");
+			return parallelResults(["https://p.example/"]);
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.deepEqual(hits, ["https://api.exa.ai/search", "https://api.parallel.ai/v1/search"]);
+	assert.equal(result.sources[0].url, "https://p.example/");
+});
+
+test("search: waits for an in-flight credential probe after a missing key becomes available", async () => {
+	const entry = exaEntry();
+	const creds = {};
+	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] }, creds);
+	await umbrella.prime();
+	creds[pkg.UM_WS_EXA_API_KEY] = { value: "now-present" };
+	let release;
+	const gate = new Promise((resolve) => {
+		release = resolve;
+	});
+	const original = umbrella.resolveCredentialWithLegacy.bind(umbrella);
+	umbrella.resolveCredentialWithLegacy = async (ctx, ref, legacyRef) => {
+		await gate;
+		return original(ctx, ref, legacyRef);
+	};
+	const priming = umbrella.prime();
+	const searching = withFetch(
+		async () => exaResults([]),
+		() => umbrella.search({ query: "q" }),
+	);
+	release();
+	await priming;
+	await searching;
+});
+
 test("random keys: the shuffle picks a different first key (deterministic stub)", async () => {
 	const entry = exaEntry();
 	entry.keysStrategy = "random";
@@ -948,6 +1045,22 @@ test("cross-provider: credential missing on the head never degrades", async () =
 		},
 	);
 	assert.equal(fetches, 0);
+});
+
+test("cross-provider: a probed-missing head is skipped in favor of the next provider", async () => {
+	const config = { enabled: true, defaultProvider: "exa", providers: [exaEntry(), parallelEntry()] };
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" } });
+	await umbrella.prime();
+	const hits = [];
+	const result = await withFetch(
+		async (url) => {
+			hits.push(String(url));
+			return parallelResults(["https://p.example/"]);
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.deepEqual(hits, ["https://api.parallel.ai/v1/search"]);
+	assert.equal(result.sources[0].url, "https://p.example/");
 });
 
 test("cross-provider: a contract error on the head never degrades", async () => {
@@ -1385,6 +1498,26 @@ test("concurrent: one source's failure does not kill the others", async () => {
 	assert.equal(result.sources[0].url, "https://p.example/");
 });
 
+test("concurrent: a sibling failure marks the merged result partial and skips cache", async () => {
+	const config = {
+		enabled: true,
+		concurrency: 2,
+		cache: { enabled: true, ttlSeconds: 600 },
+		providers: [exaEntry(), parallelEntry()],
+	};
+	const { umbrella } = makeUmbrella(config, {
+		[pkg.UM_WS_EXA_API_KEY]: { value: "k" },
+		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
+	});
+	const result = await withFetch(
+		async (url) =>
+			String(url).includes("exa") ? jsonReject(503, "exa down") : parallelResults(["https://p.example/"]),
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.equal(result.truncated, true);
+	assert.equal(umbrella.cache.size, 0);
+});
+
 test("source timeout: one attempt is cut off at sourceTimeoutSeconds (ADR-0013 D1)", async () => {
 	// The ceiling must hold even when the transport ignores the signal entirely:
 	// passing a signal is not enough, the attempt has to be RACED against a timer.
@@ -1578,6 +1711,37 @@ test("source timeout: an abandoned attempt leaves no timer behind (ADR-0013 D2)"
 	// The cleared ceiling must not ADD a lingering timer of its own. The suite
 	// finishes in ~1.5 s overall, which is the real proof the loop drains.
 	assert.ok(after <= before, `the settled attempt added no timer (before=${before}, after=${after})`);
+});
+
+test("source timeout: abort cancels a reader waiting on a body chunk", async () => {
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, providers: [exaEntry()] },
+		{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+	);
+	umbrella.sourceTimeoutMs = 30;
+	let cancelled = 0;
+	const body = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode('{"results":[]}'));
+		},
+		pull() {
+			return new Promise(() => {});
+		},
+		cancel() {
+			cancelled += 1;
+		},
+	});
+	const error = await withFetch(
+		async () => ({ ok: true, status: 200, body, headers: { get: () => null } }),
+		() =>
+			umbrella.search({ query: "q" }).then(
+				() => null,
+				(failure) => failure,
+			),
+	);
+	assert.equal(error.code, "WEB_ABORTED");
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.ok(cancelled >= 1);
 });
 
 test("source timeout: the schema default stays inside the host web_search budget", () => {
@@ -2123,6 +2287,27 @@ test("prime: a call during an in-flight pass schedules exactly one trailing pass
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	assert.ok(passes >= 2, `the saved key is probed again by the trailing pass (passes=${passes})`);
 	assert.equal(umbrella.reprimeRequested, false, "the trailing pass consumed the request");
+});
+
+test("ready: waits for an in-flight credential probe before answering", async () => {
+	const entry = exaEntry();
+	const config = { enabled: true, providers: [entry] };
+	const { umbrella, creds } = makeUmbrella(config, {});
+	let release;
+	const gate = new Promise((resolve) => {
+		release = resolve;
+	});
+	const original = umbrella.resolveCredentialWithLegacy.bind(umbrella);
+	umbrella.resolveCredentialWithLegacy = async (ctx, ref, legacyRef) => {
+		await gate;
+		return original(ctx, ref, legacyRef);
+	};
+	const probing = umbrella.prime();
+	const ready = umbrella.ready();
+	creds[pkg.UM_WS_EXA_API_KEY] = { value: "k" };
+	release();
+	assert.equal(await ready, true);
+	await probing;
 });
 
 // ---- feature 2: deepseek Messages adapter ------------------------------------

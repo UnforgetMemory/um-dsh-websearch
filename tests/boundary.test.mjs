@@ -199,6 +199,14 @@ test("boundary: concurrency values clamp to 1..8 at resolve time", () => {
 	assert.equal(optsOf("many").concurrency, 1);
 });
 
+test("boundary: provider and key arrays have bounded schema sizes", () => {
+	const keys = Array.from({ length: 9 }, (_, index) => ({ ref: `UM_WS_KEY_${index}` }));
+	assert.throws(() => pkg.Config({ providers: [exaEntry({ keys })] }));
+	assert.throws(() =>
+		pkg.Config({ providers: Array.from({ length: 9 }, (_, index) => exaEntry({ id: `exa-${index}` })) }),
+	);
+});
+
 test("boundary: cache ttl clamps defensively to the default", () => {
 	const opts = pkg.resolveOptions(
 		{ get: () => void 0 },
@@ -240,6 +248,8 @@ test("boundary: unsafe endpoint schemes and literal private addresses are unavai
 		"http://public.example/search",
 		"https://169.254.169.254/latest",
 		"http://[::ffff:127.0.0.1]:8080/search",
+		"https://user:pass@example.com/search",
+		"https://[ff02::1]/search",
 	]) {
 		const { umbrella } = makeUmbrella({
 			enabled: true,
@@ -247,6 +257,41 @@ test("boundary: unsafe endpoint schemes and literal private addresses are unavai
 		});
 		assert.equal(umbrella.available(), false, `blocked endpoint: ${baseURL}`);
 	}
+});
+
+test("boundary: invalid query input fails before transport", async () => {
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, providers: [exaEntry()] },
+		{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+	);
+	let fetches = 0;
+	await withFetch(
+		async () => {
+			fetches += 1;
+			return exaOk([]);
+		},
+		async () => {
+			await assert.rejects(umbrella.search({ query: "   " }), /non-empty string/u);
+			await assert.rejects(umbrella.search({ query: "x".repeat(4097) }), /4096/u);
+		},
+	);
+	assert.equal(fetches, 0);
+});
+
+test("boundary: sequential results are capped and marked truncated", async () => {
+	const { umbrella } = makeUmbrella(
+		{ enabled: true, providers: [exaEntry()] },
+		{ [pkg.UM_WS_EXA_API_KEY]: { value: "k" } },
+	);
+	const result = await withFetch(
+		async () => exaOk(["https://a.example/", "https://b.example/", "https://c.example/"]),
+		() => umbrella.search({ query: "q", maxResults: 2 }),
+	);
+	assert.deepEqual(
+		result.sources.map((source) => source.url),
+		["https://a.example/", "https://b.example/"],
+	);
+	assert.equal(result.truncated, true);
 });
 
 test("boundary: DNS policy is injectable and blocks private resolutions without touching the network", async () => {
@@ -270,8 +315,8 @@ test("boundary: DNS policy is injectable and blocks private resolutions without 
 	assert.deepEqual(resolvedHosts, ["public.example"]);
 });
 
-test("boundary: pinned dispatcher reuses one fixed lookup address per origin", async () => {
-	const resolverAddresses = ["93.184.216.34", "93.184.216.35"];
+test("boundary: pinned dispatcher reuses an unchanged address per origin", async () => {
+	const resolverAddresses = ["93.184.216.34", "93.184.216.34"];
 	let resolverCalls = 0;
 	const dispatchers = [];
 	const config = {
@@ -295,7 +340,7 @@ test("boundary: pinned dispatcher reuses one fixed lookup address per origin", a
 	);
 	assert.equal(resolverCalls, 2, "endpoint preflight runs for each operation");
 	assert.equal(dispatchers.length, 2);
-	assert.equal(dispatchers[0], dispatchers[1], "one Agent is reused for the origin");
+	assert.equal(dispatchers[0], dispatchers[1], "an unchanged DNS address reuses the Agent");
 	const optionsSymbol = Object.getOwnPropertySymbols(dispatchers[0]).find((symbol) => symbol.description === "options");
 	assert.ok(optionsSymbol, "undici Agent exposes its connection options for the spy");
 	const lookup = dispatchers[0][optionsSymbol].connect.lookup;
@@ -307,6 +352,32 @@ test("boundary: pinned dispatcher reuses one fixed lookup address per origin", a
 			resolve();
 		}),
 	);
+	await umbrella.close();
+});
+
+test("boundary: expired dispatcher TTL rebuilds when DNS address changes", async () => {
+	const addresses = ["93.184.216.34", "93.184.216.35"];
+	let resolverCalls = 0;
+	const dispatchers = [];
+	const config = {
+		enabled: true,
+		endpointResolver: async () => [addresses[Math.min(resolverCalls++, addresses.length - 1)]],
+		providers: [exaEntry({ paid: { enabled: true, baseURL: "https://public.example" } })],
+	};
+	const { umbrella } = makeUmbrella(config, { [pkg.UM_WS_EXA_API_KEY]: { value: "k" } });
+	umbrella.dispatcherTtlMs = 0;
+	await withFetch(
+		async (_url, init) => {
+			dispatchers.push(init.dispatcher);
+			return exaOk([]);
+		},
+		async () => {
+			await umbrella.search({ query: "one" });
+			await umbrella.search({ query: "two" });
+		},
+	);
+	assert.equal(resolverCalls, 2);
+	assert.notEqual(dispatchers[0], dispatchers[1]);
 	await umbrella.close();
 });
 
@@ -358,6 +429,29 @@ test("boundary: anonymous MCP may use public HTTP when its resolver policy allow
 		() => umbrella.search({ query: "q" }),
 	);
 	assert.equal(result.sources[0].url, "https://http.example/");
+});
+
+test("boundary: MCP overlong and unsafe source URLs are discarded", async () => {
+	const entry = exaEntry({
+		paid: { enabled: false, baseURL: "https://api.exa.ai" },
+		free: { enabled: true, baseURL: "https://mcp.exa.ai/mcp" },
+		primaryTier: "free",
+		keys: [],
+	});
+	const { umbrella } = makeUmbrella({ enabled: true, providers: [entry] });
+	const longUrl = `https://example.com/${"x".repeat(5000)}`;
+	const result = await withFetch(
+		async (_url, init) => {
+			const body = JSON.parse(init.body);
+			return mcpOk(
+				body.method === "initialize"
+					? '{"jsonrpc":"2.0","id":1,"result":{}}'
+					: `{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Title: Long\\nURL: ${longUrl}\\nTitle: Bad\\nURL: javascript:alert(1)\\n"}]}}`,
+			);
+		},
+		() => umbrella.search({ query: "q" }),
+	);
+	assert.deepEqual(result.sources, []);
 });
 
 // ---- sequential-chain boundaries -------------------------------------------
