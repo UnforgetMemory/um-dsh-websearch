@@ -15,7 +15,7 @@ import type { WebSearchProvider, WebSearchRequest, WebSearchResult, WebSearchSou
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue | undefined };
 type JsonObject = { [key: string]: any };
 /** DNS lookup used by the endpoint policy; injectable so tests never touch the network. */
-type EndpointResolver = (hostname: string) => readonly string[] | Promise<readonly string[]>;
+type EndpointResolver = (hostname: string, signal?: AbortSignal) => readonly string[] | Promise<readonly string[]>;
 /** One endpoint whose hostname was preflighted and whose address is pinned. */
 interface PinnedEndpoint {
 	url: string;
@@ -26,7 +26,9 @@ interface PinnedEndpoint {
 interface CachedDispatcher {
 	dispatcher: Agent;
 	endpoint: PinnedEndpoint;
+	expiresAt: number;
 }
+type CooldownKey = string;
 type OwnedFetch = (input: string, init: RequestInit & { dispatcher?: Dispatcher }) => Promise<Response>;
 const defaultOwnedFetch = undiciFetch as unknown as OwnedFetch;
 
@@ -272,7 +274,7 @@ const UM_PROVIDER_ID = "um-web-search";
 /** Legacy provider id kept as a thin alias for `searchProvider: exa` deployments. */
 const EXA_PROVIDER_ID = "exa";
 /** Version string carried by the user-agent and the MCP client info. */
-const VERSION = "0.10.0";
+const VERSION = "0.11.0";
 /** Attribution header sent on every request. Bump with the package version. */
 const USER_AGENT = `um-dsh-websearch/${VERSION}`;
 /** MCP protocol version this client speaks. */
@@ -281,6 +283,20 @@ const MCP_PROTOCOL_VERSION = "2025-06-18";
 const REQUEST_SNIPPET_CHARACTERS = 700;
 /** Cap on the locally retained snippet (both backends, both transports). */
 const SNIPPET_MAX_CHARACTERS = 800;
+/** Bound untrusted request and response text before it reaches parsing or output. */
+const MAX_QUERY_CHARACTERS = 4096;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_SOURCE_URL_CHARACTERS = 4096;
+const MAX_TITLE_CHARACTERS = 512;
+const MAX_PUBLISHED_AT_CHARACTERS = 128;
+const MAX_ERROR_CHARACTERS = 2000;
+const MAX_PROVIDER_COUNT = 8;
+const MAX_KEYS_PER_PROVIDER = 8;
+const MAX_SEQUENTIAL_ATTEMPTS = 16;
+const CREDENTIAL_PROBE_TIMEOUT_MS = 5_000;
+const DISPATCHER_TTL_MS = 5 * 60_000;
+const KEY_FAILURE_COOLDOWN_MS = 30_000;
+const PROVIDER_FAILURE_COOLDOWN_MS = 5_000;
 //#endregion
 //#region lib/types/constants.js
 /**
@@ -401,6 +417,7 @@ function isPrivateAddress(hostname: string): boolean {
 	}
 	if (addressType !== 6) return false;
 	if (address === "::" || address === "::1") return true;
+	if (address.startsWith("ff")) return true;
 	// URL canonicalizes IPv4-mapped addresses to ::ffff:7f00:1 and friends.
 	if (address.startsWith("::ffff:")) return true;
 	if (/^(fc|fd|fe[89ab])/u.test(address)) return true;
@@ -427,6 +444,8 @@ function isPrivateHostname(hostname: string): boolean {
 function isUsableEndpoint(value: unknown, options: { requireHttps?: boolean } = {}): value is string {
 	if (typeof value !== "string" || !URL.canParse(value)) return false;
 	const url = new URL(value);
+	if (url.username.length > 0 || url.password.length > 0) return false;
+	if (url.search.length > 0 || url.hash.length > 0) return false;
 	if (url.protocol !== "https:" && (url.protocol !== "http:" || options.requireHttps === true)) return false;
 	const hostname = normalizeHostname(url.hostname);
 	if (hostname.length === 0) return false;
@@ -436,8 +455,9 @@ function isUsableEndpoint(value: unknown, options: { requireHttps?: boolean } = 
 async function assertEndpoint(
 	value: string,
 	providerName: string,
-	options: { requireHttps?: boolean; resolve?: EndpointResolver } = {},
+	options: { requireHttps?: boolean; resolve?: EndpointResolver; signal?: AbortSignal } = {},
 ): Promise<PinnedEndpoint> {
+	throwIfSearchAborted(options.signal);
 	if (!isUsableEndpoint(value, options))
 		throw new WebError(`${providerName} endpoint must be a public HTTP(S) endpoint`, "WEB_PROVIDER_ERROR");
 	const url = normalizeEndpointUrl(value);
@@ -448,10 +468,13 @@ async function assertEndpoint(
 		throw new WebError(`${providerName} endpoint DNS lookup failed`, "WEB_PROVIDER_ERROR");
 	let addresses: readonly string[];
 	try {
-		addresses = await options.resolve(hostname);
+		addresses = await abortable(Promise.resolve(options.resolve(hostname, options.signal)), options.signal);
 	} catch (error) {
+		if (options.signal?.aborted === true || (error instanceof WebError && error.code === "WEB_ABORTED"))
+			throw searchAborted(options.signal, error);
 		throw new WebError(`${providerName} endpoint DNS lookup failed`, "WEB_PROVIDER_ERROR", { cause: error });
 	}
+	throwIfSearchAborted(options.signal);
 	if (
 		addresses.length === 0 ||
 		addresses.some((address) => {
@@ -558,6 +581,110 @@ function formatSpan(ms: number): string {
 function isDegradableStatus(status: number): boolean {
 	return status === 401 || status === 402 || status === 403 || status === 429 || status >= 500;
 }
+function boundedErrorMessage(value: unknown): string {
+	const text = typeof value === "string" ? value : String(value);
+	return text.length > MAX_ERROR_CHARACTERS ? `${text.slice(0, MAX_ERROR_CHARACTERS)}…` : text;
+}
+function boundedText(value: unknown, max: number): string | undefined {
+	if (typeof value !== "string" || value.length === 0) return undefined;
+	return value.slice(0, max);
+}
+function isSafeSourceUrl(value: unknown): value is string {
+	if (typeof value !== "string" || value.length === 0 || !URL.canParse(value)) return false;
+	const url = new URL(value);
+	return (
+		(url.protocol === "http:" || url.protocol === "https:") && url.username.length === 0 && url.password.length === 0
+	);
+}
+/** Read an upstream body with a byte ceiling before parsing untrusted text. */
+async function readResponseText(
+	response: Response,
+	signal: AbortSignal | undefined,
+	providerName: string,
+): Promise<string> {
+	const body = response.body;
+	if (body != null && typeof body.getReader === "function") {
+		const reader = body.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		const onAbort = () => {
+			void reader.cancel(signal?.reason).catch(() => {});
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		try {
+			while (true) {
+				throwIfSearchAborted(signal);
+				const next = await reader.read();
+				throwIfSearchAborted(signal);
+				if (next.done) break;
+				const chunk = next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value);
+				total += chunk.byteLength;
+				if (total > MAX_RESPONSE_BYTES)
+					throw new WebError(`${providerName} response body exceeds ${MAX_RESPONSE_BYTES} bytes`, "WEB_PROVIDER_ERROR");
+				chunks.push(chunk);
+			}
+		} catch (error) {
+			try {
+				await reader.cancel(error);
+			} catch {
+				// The stream may already be closed after an upstream failure.
+			}
+			throw error;
+		} finally {
+			signal?.removeEventListener("abort", onAbort);
+			try {
+				reader.releaseLock();
+			} catch {
+				// The reader may already be released by a non-standard Response shim.
+			}
+		}
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return new TextDecoder().decode(merged);
+	}
+	if (typeof response.text !== "function")
+		throw new WebError(`${providerName} response has no readable body`, "WEB_PROVIDER_ERROR");
+	const text = await response.text();
+	if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES)
+		throw new WebError(`${providerName} response body exceeds ${MAX_RESPONSE_BYTES} bytes`, "WEB_PROVIDER_ERROR");
+	return text;
+}
+async function readJsonResponse(
+	response: Response,
+	signal: AbortSignal | undefined,
+	providerName: string,
+): Promise<JsonObject> {
+	if (response.body != null && typeof response.body.getReader === "function") {
+		const text = await readResponseText(response, signal, providerName);
+		try {
+			return JSON.parse(text) as JsonObject;
+		} catch (error) {
+			throw new WebError(`${providerName} returned an unparseable JSON body`, "WEB_PROVIDER_ERROR", { cause: error });
+		}
+	}
+	if (typeof response.json !== "function")
+		throw new WebError(`${providerName} response has no JSON reader`, "WEB_PROVIDER_ERROR");
+	const parsed = (await response.json()) as JsonObject;
+	try {
+		if (new TextEncoder().encode(JSON.stringify(parsed)).byteLength > MAX_RESPONSE_BYTES)
+			throw new WebError(`${providerName} response body exceeds ${MAX_RESPONSE_BYTES} bytes`, "WEB_PROVIDER_ERROR");
+	} catch (error) {
+		if (error instanceof WebError) throw error;
+		throw new WebError(`${providerName} returned an unrepresentable JSON body`, "WEB_PROVIDER_ERROR", { cause: error });
+	}
+	return parsed;
+}
+async function cancelResponseBody(response: Response): Promise<void> {
+	try {
+		await response.body?.cancel();
+	} catch {
+		// Best-effort cleanup; the original provider failure is more useful.
+	}
+}
 /**
  * Collect the JSON-RPC response object from an MCP streamable-HTTP body.
  * Exa frames its answers as SSE `data:` lines; Parallel answers a plain JSON
@@ -574,12 +701,16 @@ async function mcpSseData(
 ): Promise<McpMessage | undefined> {
 	let text;
 	try {
-		text = await response.text();
+		text = await readResponseText(response, signal, providerName);
 	} catch (error) {
 		if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
-		throw new WebError(`${providerName} anonymous MCP read failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
-			cause: error,
-		});
+		throw new WebError(
+			`${providerName} anonymous MCP read failed: ${boundedErrorMessage(error)}`,
+			"WEB_PROVIDER_ERROR",
+			{
+				cause: error,
+			},
+		);
 	}
 	const trimmed = text.trim();
 	if (trimmed.startsWith("{")) {
@@ -617,9 +748,10 @@ function mcpErrorMessage(parsed: McpMessage | undefined): string | undefined {
 	if (parsed == null) return void 0;
 	const error = parsed.error;
 	if (error == null) return void 0;
-	if (typeof error === "string" && error.length > 0) return error;
+	if (typeof error === "string" && error.length > 0) return boundedErrorMessage(error);
 	const errorRecord = error as { message?: unknown };
-	if (typeof errorRecord.message === "string" && errorRecord.message.length > 0) return errorRecord.message;
+	if (typeof errorRecord.message === "string" && errorRecord.message.length > 0)
+		return boundedErrorMessage(errorRecord.message);
 	return void 0;
 }
 /** Extract text content from an MCP result for diagnostics and payload parsing. */
@@ -644,11 +776,12 @@ function mapDeepSeekResponse(response: DeepSeekResponse): WebSearchResult {
 			if (
 				typeof citation.url === "string" &&
 				citation.url.length > 0 &&
+				citation.url.length <= MAX_SOURCE_URL_CHARACTERS &&
 				typeof citation.cited_text === "string" &&
 				citation.cited_text.length > 0 &&
 				!snippets.has(citation.url)
 			)
-				snippets.set(citation.url, citation.cited_text);
+				snippets.set(citation.url, citation.cited_text.slice(0, SNIPPET_MAX_CHARACTERS));
 		}
 	}
 	const resultBlocks = blocks.filter((block) => block.type === "web_search_tool_result");
@@ -664,19 +797,22 @@ function mapDeepSeekResponse(response: DeepSeekResponse): WebSearchResult {
 		for (const item of block.content) {
 			if (
 				item.type !== "web_search_result" ||
-				typeof item.url !== "string" ||
-				item.url.length === 0 ||
+				!isSafeSourceUrl(item.url) ||
+				item.url.length > MAX_SOURCE_URL_CHARACTERS ||
 				seen.has(item.url)
 			)
 				continue;
 			seen.add(item.url);
-			const snippet =
-				typeof item.snippet === "string" && item.snippet.length > 0 ? item.snippet : snippets.get(item.url);
+			const snippet = boundedText(item.snippet, SNIPPET_MAX_CHARACTERS) ?? snippets.get(item.url);
 			sources.push({
 				url: item.url,
-				...(typeof item.title === "string" && item.title.length > 0 ? { title: item.title } : {}),
+				...(boundedText(item.title, MAX_TITLE_CHARACTERS) !== undefined
+					? { title: boundedText(item.title, MAX_TITLE_CHARACTERS) }
+					: {}),
 				...(snippet !== undefined && snippet.length > 0 ? { snippet } : {}),
-				...(typeof item.page_age === "string" && item.page_age.length > 0 ? { publishedAt: item.page_age } : {}),
+				...(boundedText(item.page_age, MAX_PUBLISHED_AT_CHARACTERS) !== undefined
+					? { publishedAt: boundedText(item.page_age, MAX_PUBLISHED_AT_CHARACTERS) }
+					: {}),
 			});
 		}
 	}
@@ -714,7 +850,7 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal | undefined): P
 			},
 			(error) => {
 				signal.removeEventListener("abort", onAbort);
-				if (!settled) reject(new Error(String(error).replace(/^Error: /u, ""), { cause: error }));
+				if (!settled) reject(error);
 			},
 		);
 	});
@@ -846,20 +982,20 @@ const PARALLEL_SPEC: BackendSpec = {
 function exaErrorMessage(parsed: JsonObject): string | undefined {
 	if (parsed == null) return void 0;
 	const error = parsed.error;
-	if (typeof error === "string" && error.length > 0) return error;
+	if (typeof error === "string" && error.length > 0) return boundedErrorMessage(error);
 	if (error != null && typeof error === "object") {
-		if (typeof error.message === "string" && error.message.length > 0) return error.message;
-		if (typeof error.type === "string" && error.type.length > 0) return error.type;
+		if (typeof error.message === "string" && error.message.length > 0) return boundedErrorMessage(error.message);
+		if (typeof error.type === "string" && error.type.length > 0) return boundedErrorMessage(error.type);
 	}
-	if (typeof parsed.message === "string" && parsed.message.length > 0) return parsed.message;
+	if (typeof parsed.message === "string" && parsed.message.length > 0) return boundedErrorMessage(parsed.message);
 	return void 0;
 }
 function parallelErrorMessage(parsed: JsonObject): string | undefined {
 	if (parsed == null) return void 0;
 	const error = parsed.error;
-	if (typeof error === "string" && error.length > 0) return error;
+	if (typeof error === "string" && error.length > 0) return boundedErrorMessage(error);
 	if (error != null && typeof error === "object") {
-		if (typeof error.message === "string" && error.message.length > 0) return error.message;
+		if (typeof error.message === "string" && error.message.length > 0) return boundedErrorMessage(error.message);
 	}
 	return void 0;
 }
@@ -872,18 +1008,20 @@ function mapExaRestResponse(response: JsonObject): WebSearchResult {
 		if (
 			item == null ||
 			typeof item !== "object" ||
-			typeof item.url !== "string" ||
-			item.url.length === 0 ||
+			!isSafeSourceUrl(item.url) ||
+			item.url.length > MAX_SOURCE_URL_CHARACTERS ||
 			seen.has(item.url)
 		)
 			continue;
 		seen.add(item.url);
 		sources.push({
 			url: item.url,
-			...(typeof item.title === "string" && item.title.length > 0 ? { title: item.title } : {}),
+			...(boundedText(item.title, MAX_TITLE_CHARACTERS) !== undefined
+				? { title: boundedText(item.title, MAX_TITLE_CHARACTERS) }
+				: {}),
 			...exaSnippetOf(item),
-			...(typeof item.publishedDate === "string" && item.publishedDate.length > 0
-				? { publishedAt: item.publishedDate }
+			...(boundedText(item.publishedDate, MAX_PUBLISHED_AT_CHARACTERS) !== undefined
+				? { publishedAt: boundedText(item.publishedDate, MAX_PUBLISHED_AT_CHARACTERS) }
 				: {}),
 		});
 	}
@@ -911,19 +1049,28 @@ function parseMcpResults(text: string): WebSearchSource[] {
 	for (const raw of text.split(/\r?\n/u)) {
 		if (/^Title:\s*/u.test(raw)) {
 			if (block !== null) blocks.push(block);
-			block = { title: raw.replace(/^Title:\s*/u, "").trim() };
+			block = {
+				title: raw
+					.replace(/^Title:\s*/u, "")
+					.trim()
+					.slice(0, MAX_TITLE_CHARACTERS),
+			};
 			continue;
 		}
 		if (block === null) continue;
 		const urlMatch = /^URL:\s*(\S+)/u.exec(raw);
 		if (urlMatch !== null) {
+			if (urlMatch[1].length > MAX_SOURCE_URL_CHARACTERS || !isSafeSourceUrl(urlMatch[1])) {
+				block = null;
+				continue;
+			}
 			block.url = urlMatch[1];
 			continue;
 		}
 		const pubMatch = /^Published:\s*(.+)$/u.exec(raw);
 		if (pubMatch !== null) {
 			const value = pubMatch[1].trim();
-			if (value.length > 0 && value !== "N/A") block.publishedAt = value;
+			if (value.length > 0 && value !== "N/A") block.publishedAt = value.slice(0, MAX_PUBLISHED_AT_CHARACTERS);
 			continue;
 		}
 		if (/^Author:\s*/u.test(raw)) continue;
@@ -935,16 +1082,20 @@ function parseMcpResults(text: string): WebSearchSource[] {
 	}
 	if (block !== null) blocks.push(block);
 	for (const entry of blocks) {
-		if (entry.url == null || seen.has(entry.url)) continue;
+		if (entry.url == null || entry.url.length > MAX_SOURCE_URL_CHARACTERS || seen.has(entry.url)) continue;
 		seen.add(entry.url);
 		const snippet = Array.isArray(entry.highlights)
 			? entry.highlights.join("\n").trim().slice(0, SNIPPET_MAX_CHARACTERS)
 			: "";
 		sources.push({
 			url: entry.url,
-			...(entry.title != null && entry.title.length > 0 ? { title: entry.title } : {}),
+			...(boundedText(entry.title, MAX_TITLE_CHARACTERS) !== undefined
+				? { title: boundedText(entry.title, MAX_TITLE_CHARACTERS) }
+				: {}),
 			...(snippet.length > 0 ? { snippet } : {}),
-			...(entry.publishedAt != null ? { publishedAt: entry.publishedAt } : {}),
+			...(boundedText(entry.publishedAt, MAX_PUBLISHED_AT_CHARACTERS) !== undefined
+				? { publishedAt: boundedText(entry.publishedAt, MAX_PUBLISHED_AT_CHARACTERS) }
+				: {}),
 		});
 	}
 	return sources;
@@ -959,8 +1110,8 @@ function mapParallelRestResponse(response: JsonObject): WebSearchResult {
 		if (
 			item == null ||
 			typeof item !== "object" ||
-			typeof item.url !== "string" ||
-			item.url.length === 0 ||
+			!isSafeSourceUrl(item.url) ||
+			item.url.length > MAX_SOURCE_URL_CHARACTERS ||
 			seen.has(item.url)
 		)
 			continue;
@@ -971,10 +1122,12 @@ function mapParallelRestResponse(response: JsonObject): WebSearchResult {
 		const snippet = snippets.join(" … ").trim().slice(0, SNIPPET_MAX_CHARACTERS);
 		sources.push({
 			url: item.url,
-			...(typeof item.title === "string" && item.title.length > 0 ? { title: item.title } : {}),
+			...(boundedText(item.title, MAX_TITLE_CHARACTERS) !== undefined
+				? { title: boundedText(item.title, MAX_TITLE_CHARACTERS) }
+				: {}),
 			...(snippet.length > 0 ? { snippet } : {}),
-			...(typeof item.publish_date === "string" && item.publish_date.length > 0
-				? { publishedAt: item.publish_date }
+			...(boundedText(item.publish_date, MAX_PUBLISHED_AT_CHARACTERS) !== undefined
+				? { publishedAt: boundedText(item.publish_date, MAX_PUBLISHED_AT_CHARACTERS) }
 				: {}),
 		});
 	}
@@ -1007,7 +1160,7 @@ const ProviderSchema = z.object({
 	primaryTier: z.string().default("free"),
 	paid: TransportSchema,
 	free: TransportSchema,
-	keys: z.array(KeySchema).default([]),
+	keys: z.array(KeySchema).max(MAX_KEYS_PER_PROVIDER).default([]),
 	keysStrategy: z.string().default("ordered"),
 	numResults: z.number().step(1).min(1).max(20).default(DEFAULT_NUM_RESULTS),
 	params: z.dict(z.any()).default({}),
@@ -1082,7 +1235,7 @@ const Config: ConfigSchema = z.object({
 		.max(MAX_SOURCE_TIMEOUT_SECONDS)
 		.default(DEFAULT_SOURCE_TIMEOUT_SECONDS)
 		.volatile(),
-	providers: z.array(ProviderSchema).default(BUILTIN_PROVIDERS).volatile(),
+	providers: z.array(ProviderSchema).max(MAX_PROVIDER_COUNT).default(BUILTIN_PROVIDERS).volatile(),
 });
 /** The flat keys the pre-0.6.0 model owned (used for zero-storage migration detection). */
 const LEGACY_KEYS = [
@@ -1281,6 +1434,7 @@ function projectProvider(ctx: Context, entry: ProviderConfig, index: number): Re
 					: "",
 	);
 	const keys: ResolvedKeyConfig[] = (Array.isArray(entry.keys) ? entry.keys : [])
+		.slice(0, MAX_KEYS_PER_PROVIDER)
 		// Keys whose ref is absent are dropped outright; an invalid-pattern ref
 		// is KEPT so availability reports honestly and a search attempt
 		// surfaces the explicit CREDENTIAL_MISSING (0.5.1 behavior).
@@ -1355,7 +1509,7 @@ function resolveOptions(ctx: Context, config: unknown): ResolvedOptions {
 	const rawProviders: readonly ProviderConfig[] = legacy
 		? synthesizeLegacyProviders(ctx, section)
 		: Array.isArray(section.providers) && section.providers.length > 0
-			? section.providers
+			? section.providers.slice(0, MAX_PROVIDER_COUNT)
 			: BUILTIN_PROVIDERS;
 	const providers: ResolvedProvider[] = [];
 	for (let index = 0; index < rawProviders.length; index++) {
@@ -1447,16 +1601,32 @@ class UmWebSearchProvider implements WebSearchProvider {
 	searchBudgetMs: number | undefined = void 0;
 	/** One pinned undici Agent per upstream origin, closed with the plugin fiber. */
 	private dispatchers = new Map<string, CachedDispatcher>();
+	/** Abort controllers for attempts that must stop when the plugin unloads. */
+	private activeControllers = new Set<AbortController>();
+	private keyCooldownUntil = new Map<CooldownKey, number>();
+	private providerCooldownUntil = new Map<string, number>();
 	private transport: OwnedFetch;
 	constructor(resolveOptions: () => ResolvedOptions, transport: OwnedFetch = defaultOwnedFetch) {
 		this.resolveOptions = resolveOptions;
 		this.transport = transport;
 	}
-	/** Return a reusable Agent whose lookup can only return the preflight address. */
+	/** Return a TTL-bound Agent whose lookup can only return the preflight address. */
 	private dispatcherFor(endpoint: PinnedEndpoint): Agent {
 		const origin = new URL(endpoint.url).origin;
 		const cached = this.dispatchers.get(origin);
-		if (cached !== void 0) return cached.dispatcher;
+		const now = Date.now();
+		const ttl = Number.isInteger(this.dispatcherTtlMs) ? this.dispatcherTtlMs : DISPATCHER_TTL_MS;
+		if (
+			cached !== void 0 &&
+			cached.expiresAt > now &&
+			cached.endpoint.address === endpoint.address &&
+			cached.endpoint.family === endpoint.family
+		)
+			return cached.dispatcher;
+		if (cached !== void 0) {
+			this.dispatchers.delete(origin);
+			void cached.dispatcher.close().catch(() => {});
+		}
 		const lookupPinned = (
 			_hostname: string,
 			options: { all?: boolean },
@@ -1475,7 +1645,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 				...(new URL(endpoint.url).protocol === "https:" ? { servername: endpoint.hostname } : {}),
 			},
 		});
-		this.dispatchers.set(origin, { dispatcher, endpoint });
+		this.dispatchers.set(origin, { dispatcher, endpoint, expiresAt: now + Math.max(0, ttl) });
 		return dispatcher;
 	}
 	/** Keep standard fetch/Response semantics while supplying only this request's dispatcher. */
@@ -1490,13 +1660,28 @@ class UmWebSearchProvider implements WebSearchProvider {
 	}
 	/** Close all owned Agents when the plugin fiber unloads. */
 	async close(): Promise<void> {
+		for (const controller of this.activeControllers) controller.abort(new Error("web search provider disposed"));
+		this.activeControllers.clear();
 		const dispatchers = [...this.dispatchers.values()].map(({ dispatcher }) => dispatcher);
 		this.dispatchers.clear();
+		this.keyCooldownUntil.clear();
+		this.providerCooldownUntil.clear();
 		await Promise.allSettled(dispatchers.map((dispatcher) => dispatcher.close()));
 	}
+	/** Test-only override for dispatcher expiry; production uses DISPATCHER_TTL_MS. */
+	dispatcherTtlMs: number | undefined = void 0;
 	/** The enabled providers in execution order (defaultProvider first, array order after). */
 	orderedProviders(opts: ResolvedOptions): ResolvedProvider[] {
-		const enabled = opts.providers.filter((provider) => provider.enabled === true);
+		const now = Date.now();
+		const enabled = opts.providers.filter((provider) => {
+			if (provider.enabled !== true) return false;
+			const until = this.providerCooldownUntil.get(provider.id) ?? 0;
+			if (until <= now) {
+				this.providerCooldownUntil.delete(provider.id);
+				return true;
+			}
+			return false;
+		});
 		const pivot = enabled.findIndex((provider) => provider.id === opts.defaultProvider);
 		if (pivot > 0) return [...enabled.slice(pivot), ...enabled.slice(0, pivot)];
 		return enabled;
@@ -1551,6 +1736,33 @@ class UmWebSearchProvider implements WebSearchProvider {
 		}
 		return enabled;
 	}
+	/** Exclude keys already proven absent so a later provider can serve the search. */
+	credentialUsableKeys(provider: ResolvedProvider): ResolvedKeyConfig[] {
+		const now = Date.now();
+		return this.strategyKeys(provider).filter((key) => {
+			if (isValidApiKeyEnv(key.ref) && this.keyPresence.get(key.ref) === "no") return false;
+			const until = this.keyCooldownUntil.get(this.cooldownKey(provider, key.ref)) ?? 0;
+			if (until <= now) {
+				this.keyCooldownUntil.delete(this.cooldownKey(provider, key.ref));
+				return true;
+			}
+			return false;
+		});
+	}
+	private markFailureCooldown(provider: ResolvedProvider, key: ResolvedKeyConfig | undefined, status: number): void {
+		const now = Date.now();
+		if (key !== undefined && (status === 401 || status === 403))
+			this.keyCooldownUntil.set(this.cooldownKey(provider, key.ref), now + KEY_FAILURE_COOLDOWN_MS);
+		if (status === 429 || status >= 500)
+			this.providerCooldownUntil.set(provider.id, now + PROVIDER_FAILURE_COOLDOWN_MS);
+	}
+	private clearFailureCooldown(provider: ResolvedProvider, attempt: Attempt): void {
+		if (attempt.key !== undefined) this.keyCooldownUntil.delete(this.cooldownKey(provider, attempt.key.ref));
+		this.providerCooldownUntil.delete(provider.id);
+	}
+	private cooldownKey(provider: ResolvedProvider, ref: string): CooldownKey {
+		return `${provider.id}\u0000${ref}`;
+	}
 	/**
 	 * Build one provider's sequential attempt chain (ADR-0004 D2): the primary
 	 * tier first (paid = each enabled key in strategy order; free = one
@@ -1559,7 +1771,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 	 */
 	buildChain(provider: ResolvedProvider): Attempt[] {
 		const attempts: Attempt[] = [];
-		const keys = this.strategyKeys(provider);
+		const keys = this.credentialUsableKeys(provider);
 		const paidUsable =
 			provider.paid.enabled === true &&
 			keys.length > 0 &&
@@ -1598,7 +1810,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 		const sources: ConcurrentSource[] = [];
 		for (const provider of this.orderedProviders(opts)) {
 			if (provider.paid.enabled === true && isUsableEndpoint(provider.paid.baseURL, { requireHttps: true })) {
-				const key = this.strategyKeys(provider)[0];
+				const key = this.credentialUsableKeys(provider)[0];
 				if (key !== void 0) sources.push({ provider, attempt: { tier: "paid", key } });
 			}
 			if (provider.free.enabled === true && isUsableEndpoint(provider.free.baseURL)) {
@@ -1634,6 +1846,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 	 * exactly that answer for the search capability.
 	 */
 	async ready(): Promise<boolean> {
+		if (this.primeInFlight !== void 0) await this.primeInFlight;
 		return this.available();
 	}
 	/**
@@ -1655,15 +1868,14 @@ class UmWebSearchProvider implements WebSearchProvider {
 			this.reprimeRequested = true;
 			return this.primeInFlight;
 		}
-		const pass = this.probeCredentials().finally(() => {
-			if (this.primeInFlight !== pass) return;
-			this.primeInFlight = void 0;
+		const run = async (): Promise<void> => {
+			await this.probeCredentials();
 			if (this.reprimeRequested !== true) return;
 			this.reprimeRequested = false;
-			// Fire-and-forget: the callers that asked for the re-probe already hold
-			// the previous pass's promise, and letting it reject here would surface
-			// as an unhandled rejection.
-			void this.prime().catch(() => {});
+			await run();
+		};
+		const pass = run().finally(() => {
+			if (this.primeInFlight === pass) this.primeInFlight = void 0;
 		});
 		this.primeInFlight = pass;
 		return pass;
@@ -1678,11 +1890,24 @@ class UmWebSearchProvider implements WebSearchProvider {
 				if (key.enabled !== true) continue;
 				probes.push(
 					(async () => {
+						let timer: ReturnType<typeof setTimeout> | undefined;
 						try {
-							const resolved = await this.resolveCredentialWithLegacy(opts.ctx, key.ref, legacyRefOf(key.ref));
+							const timeout = new Promise<never>((_, reject) => {
+								timer = setTimeout(
+									() => reject(new Error(`credential probe timed out after ${CREDENTIAL_PROBE_TIMEOUT_MS}ms`)),
+									CREDENTIAL_PROBE_TIMEOUT_MS,
+								);
+								if (typeof timer.unref === "function") timer.unref();
+							});
+							const resolved = await Promise.race([
+								this.resolveCredentialWithLegacy(opts.ctx, key.ref, legacyRefOf(key.ref)),
+								timeout,
+							]);
 							this.keyPresence.set(key.ref, resolved !== void 0 && resolved.length > 0 ? "yes" : "no");
 						} catch {
 							// keep unknown: an errored probe says nothing about presence
+						} finally {
+							if (timer !== undefined) clearTimeout(timer);
 						}
 					})(),
 				);
@@ -1694,6 +1919,18 @@ class UmWebSearchProvider implements WebSearchProvider {
 		const opts = this.resolveOptions();
 		if (opts.enabled !== true)
 			throw new WebError("web search provider is disabled by its settings section", "WEB_PROVIDER_ERROR");
+		if (this.primeInFlight !== void 0) await this.primeInFlight;
+		if (!this.available()) await this.prime();
+		if (
+			request == null ||
+			typeof request.query !== "string" ||
+			request.query.trim().length === 0 ||
+			request.query.length > MAX_QUERY_CHARACTERS
+		)
+			throw new WebError(
+				`web search query must be a non-empty string of at most ${MAX_QUERY_CHARACTERS} characters`,
+				"WEB_PROVIDER_ERROR",
+			);
 		throwIfSearchAborted(signal);
 		const cacheGeneration = this.cacheGeneration;
 		const cacheKey = opts.cacheEnabled ? this.cacheFingerprint(opts, request) : void 0;
@@ -1718,6 +1955,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 			clearTimeout(budgetTimer);
 			budgetController.abort();
 		}
+		result = capResult(result, request.maxResults);
 		// Never cache a result the caller cancelled: a fan-out that was cut short can
 		// still return the sources it already collected (ADR-0009 D4), but those
 		// results were never checked against the remaining sources, so serving them
@@ -1746,11 +1984,21 @@ class UmWebSearchProvider implements WebSearchProvider {
 	): Promise<WebSearchResult> {
 		const providers = this.orderedProviders(opts);
 		const failures: DegradableWebError[] = [];
+		let attempts = 0;
 		for (const provider of providers) {
 			const chain = this.buildChain(provider);
 			if (chain.length === 0) continue;
 			let terminal: DegradableWebError | undefined;
 			for (const attempt of chain) {
+				if (attempts >= MAX_SEQUENTIAL_ATTEMPTS) {
+					const error = new WebError(
+						`web search stopped after ${MAX_SEQUENTIAL_ATTEMPTS} fallback attempts`,
+						"WEB_PROVIDER_ERROR",
+					) as DegradableWebError;
+					failures.push(error);
+					throw combinedFailure(failures, "web search exceeded its fallback attempt limit");
+				}
+				attempts += 1;
 				try {
 					return await this.runAttempt(opts, provider, attempt, request, signal, truncation, budget);
 				} catch (error: unknown) {
@@ -1871,6 +2119,9 @@ class UmWebSearchProvider implements WebSearchProvider {
 			const finishAll = () => {
 				if (finished || budget.signal.aborted) return;
 				const hasSuccess = settled.some((entry) => entry?.ok);
+				const failures = settled
+					.filter((entry): entry is { ok: false; error: DegradableWebError } => entry?.ok === false)
+					.map((entry) => entry.error);
 				if (signal?.aborted === true) {
 					// A cancelled search that already collected results still serves them
 					// (ADR-0009 D4); the abort surfaces only when nothing came back.
@@ -1880,10 +2131,10 @@ class UmWebSearchProvider implements WebSearchProvider {
 					}
 					return finish(reject, searchAborted(signal));
 				}
-				if (hasSuccess) return finish(resolve, mergeNow());
-				const failures = settled
-					.filter((entry): entry is { ok: false; error: DegradableWebError } => entry?.ok === false)
-					.map((entry) => entry.error);
+				if (hasSuccess) {
+					if (failures.length > 0) truncation.partial = true;
+					return finish(resolve, mergeNow(truncation.partial));
+				}
 				// The caller's cancel is handled above, so any WEB_ABORTED left here is a
 				// per-source timeout. Report EVERY abandoned source rather than the first
 				// one: "Exa did not answer" alone hides that Parallel was tried too, and
@@ -1976,6 +2227,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 		// whole 5 minutes). An owned controller plus a clearable timer fixes that;
 		// `unref` is defence in depth for a `finally` that never runs.
 		const controller = new AbortController();
+		this.activeControllers.add(controller);
 		const timeoutSignal = controller.signal;
 		let ceilingTimer: ReturnType<typeof setTimeout> | undefined;
 		const ceiling = new Promise((_resolve, reject) => {
@@ -2034,7 +2286,9 @@ class UmWebSearchProvider implements WebSearchProvider {
 						if (cancelSignal.aborted) onAbort();
 					});
 		try {
-			return (await Promise.race([work, ceiling, callerAbort, budgetAbort, cancelAbort])) as WebSearchResult;
+			const result = (await Promise.race([work, ceiling, callerAbort, budgetAbort, cancelAbort])) as WebSearchResult;
+			this.clearFailureCooldown(provider, attempt);
+			return result;
 		} catch (error: unknown) {
 			// Record that this search lost a source to the ceiling, so `search()` can
 			// refuse to cache the merged answer: a fan-out that dropped a source
@@ -2049,6 +2303,7 @@ class UmWebSearchProvider implements WebSearchProvider {
 				throw searchBudgetExceeded(budget.maxMs);
 			throw error;
 		} finally {
+			this.activeControllers.delete(controller);
 			removeAbortListener();
 			removeBudgetListener();
 			removeCancelListener();
@@ -2075,9 +2330,13 @@ class UmWebSearchProvider implements WebSearchProvider {
 			resolved = await abortable(this.resolveCredentialWithLegacy(opts.ctx, key.ref, legacyRefOf(key.ref)), signal);
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
-			throw new WebError(`web search credential resolution failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
-				cause: error,
-			});
+			throw new WebError(
+				`web search credential resolution failed: ${boundedErrorMessage(error)}`,
+				"WEB_PROVIDER_ERROR",
+				{
+					cause: error,
+				},
+			);
 		}
 		this.keyPresence.set(key.ref, resolved !== void 0 && resolved.length > 0 ? "yes" : "no");
 		if (resolved !== void 0 && resolved.length > 0) return resolved;
@@ -2097,10 +2356,14 @@ class UmWebSearchProvider implements WebSearchProvider {
 		const spec = provider.spec as BackendSpec;
 		const apiKey = await this.apiKey(opts, provider, key, signal);
 		throwIfSearchAborted(signal);
-		const endpoint = await assertEndpoint(provider.paid.baseURL, spec.providerName, {
-			requireHttps: true,
-			resolve: endpointResolverFor(opts, provider.paid.baseURL),
-		});
+		const endpoint = await abortable(
+			assertEndpoint(provider.paid.baseURL, spec.providerName, {
+				requireHttps: true,
+				resolve: endpointResolverFor(opts, provider.paid.baseURL),
+				signal,
+			}),
+			signal,
+		);
 		const req = spec.buildRequest(request, {
 			...provider.params,
 			baseURL: endpoint.url,
@@ -2121,24 +2384,32 @@ class UmWebSearchProvider implements WebSearchProvider {
 			);
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
-			throw new WebError(`${spec.providerName} search request failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
-				cause: error,
-			});
+			throw new WebError(
+				`${spec.providerName} search request failed: ${boundedErrorMessage(error)}`,
+				"WEB_PROVIDER_ERROR",
+				{
+					cause: error,
+				},
+			);
 		}
 		if (!response.ok) {
 			let message = `${spec.providerName} API error (HTTP ${response.status})`;
 			try {
-				const detail = spec.errorMessage((await response.json()) as JsonObject);
+				const detail = spec.errorMessage(await readJsonResponse(response, signal, spec.providerName));
 				if (detail !== void 0 && detail.length > 0) message = detail;
 			} catch (error: unknown) {
 				if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
+				await cancelResponseBody(response);
 			}
 			const error = new WebError(message, "WEB_PROVIDER_ERROR");
-			if (isDegradableStatus(response.status)) markDegradable(error, response.status);
+			if (isDegradableStatus(response.status)) {
+				this.markFailureCooldown(provider, key, response.status);
+				markDegradable(error, response.status);
+			}
 			throw error;
 		}
 		try {
-			return spec.mapResponse((await response.json()) as JsonObject);
+			return spec.mapResponse(await readJsonResponse(response, signal, spec.providerName));
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			if (error instanceof WebError) throw error;
@@ -2162,9 +2433,13 @@ class UmWebSearchProvider implements WebSearchProvider {
 	): Promise<WebSearchResult> {
 		const spec = provider.spec as BackendSpec;
 		throwIfSearchAborted(signal);
-		const endpoint = await assertEndpoint(provider.free.baseURL, spec.providerName, {
-			resolve: endpointResolverFor(opts, provider.free.baseURL),
-		});
+		const endpoint = await abortable(
+			assertEndpoint(provider.free.baseURL, spec.providerName, {
+				resolve: endpointResolverFor(opts, provider.free.baseURL),
+				signal,
+			}),
+			signal,
+		);
 		const headers = {
 			"content-type": "application/json",
 			accept: "application/json, text/event-stream",
@@ -2191,12 +2466,14 @@ class UmWebSearchProvider implements WebSearchProvider {
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			throw new WebError(
-				`${spec.providerName} anonymous MCP initialize failed: ${String(error)}`,
+				`${spec.providerName} anonymous MCP initialize failed: ${boundedErrorMessage(error)}`,
 				"WEB_PROVIDER_ERROR",
 				{ cause: error },
 			);
 		}
-		if (!response.ok)
+		if (!response.ok) {
+			await cancelResponseBody(response);
+			if (isDegradableStatus(response.status)) this.markFailureCooldown(provider, undefined, response.status);
 			throw markDegradable(
 				new WebError(
 					`${spec.providerName} anonymous MCP initialize failed (HTTP ${response.status})`,
@@ -2204,14 +2481,17 @@ class UmWebSearchProvider implements WebSearchProvider {
 				),
 				response.status,
 			);
+		}
 		const initResult = await mcpSseData(response, signal, spec.providerName);
-		if (initResult == null || initResult.error !== void 0)
+		if (initResult == null || initResult.error !== void 0) {
+			this.markFailureCooldown(provider, undefined, 503);
 			throw markDegradable(
 				new WebError(
-					`${spec.providerName} anonymous MCP initialize failed: ${mcpErrorMessage(initResult) ?? "no result"}`,
+					`${spec.providerName} anonymous MCP initialize failed: ${boundedErrorMessage(mcpErrorMessage(initResult) ?? "no result")}`,
 					"WEB_PROVIDER_ERROR",
 				),
 			);
+		}
 		const session = response.headers.get("mcp-session-id");
 		// Some MCP servers require an explicit "ready" notification after
 		// initialize. The notification is best-effort — its failure does not
@@ -2225,7 +2505,8 @@ class UmWebSearchProvider implements WebSearchProvider {
 					body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
 					...(signal !== void 0 ? { signal } : {}),
 				});
-				if (typeof notificationResponse.text === "function") await notificationResponse.text();
+				if (typeof notificationResponse.text === "function")
+					await readResponseText(notificationResponse, signal, spec.providerName);
 			} catch (error: unknown) {
 				if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			}
@@ -2249,11 +2530,17 @@ class UmWebSearchProvider implements WebSearchProvider {
 			});
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
-			throw new WebError(`${spec.providerName} anonymous MCP search failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
-				cause: error,
-			});
+			throw new WebError(
+				`${spec.providerName} anonymous MCP search failed: ${boundedErrorMessage(error)}`,
+				"WEB_PROVIDER_ERROR",
+				{
+					cause: error,
+				},
+			);
 		}
-		if (!toolResponse.ok)
+		if (!toolResponse.ok) {
+			await cancelResponseBody(toolResponse);
+			if (isDegradableStatus(toolResponse.status)) this.markFailureCooldown(provider, undefined, toolResponse.status);
 			throw markDegradable(
 				new WebError(
 					`${spec.providerName} anonymous MCP search failed (HTTP ${toolResponse.status})`,
@@ -2261,22 +2548,27 @@ class UmWebSearchProvider implements WebSearchProvider {
 				),
 				toolResponse.status,
 			);
+		}
 		const toolResult = await mcpSseData(toolResponse, signal, spec.providerName);
-		if (toolResult == null || toolResult.error !== void 0)
+		if (toolResult == null || toolResult.error !== void 0) {
+			this.markFailureCooldown(provider, undefined, 503);
 			throw markDegradable(
 				new WebError(
-					`${spec.providerName} anonymous MCP search failed: ${mcpErrorMessage(toolResult) ?? "no result"}`,
+					`${spec.providerName} anonymous MCP search failed: ${boundedErrorMessage(mcpErrorMessage(toolResult) ?? "no result")}`,
 					"WEB_PROVIDER_ERROR",
 				),
 			);
+		}
 		const text = mcpContentText(toolResult);
-		if (toolResult.result?.isError === true)
+		if (toolResult.result?.isError === true) {
+			this.markFailureCooldown(provider, undefined, 503);
 			throw markDegradable(
 				new WebError(
-					`${spec.providerName} anonymous MCP search failed: ${text.length > 0 ? text : "tool returned an error"}`,
+					`${spec.providerName} anonymous MCP search failed: ${boundedErrorMessage(text.length > 0 ? text : "tool returned an error")}`,
 					"WEB_PROVIDER_ERROR",
 				),
 			);
+		}
 		return spec.mcpPayload(text);
 	}
 	/** Paid DeepSeek Messages search through the plugin-owned pinned transport. */
@@ -2287,10 +2579,14 @@ class UmWebSearchProvider implements WebSearchProvider {
 		request: WebSearchRequest,
 		signal: AbortSignal | undefined,
 	): Promise<WebSearchResult> {
-		const endpoint = await assertEndpoint(provider.paid.baseURL, provider.name, {
-			requireHttps: true,
-			resolve: endpointResolverFor(opts, provider.paid.baseURL),
-		});
+		const endpoint = await abortable(
+			assertEndpoint(provider.paid.baseURL, provider.name, {
+				requireHttps: true,
+				resolve: endpointResolverFor(opts, provider.paid.baseURL),
+				signal,
+			}),
+			signal,
+		);
 		const apiKey = await this.apiKey(opts, provider, key, signal);
 		throwIfSearchAborted(signal);
 		const params = provider.params;
@@ -2335,28 +2631,33 @@ class UmWebSearchProvider implements WebSearchProvider {
 			if (!response.ok) {
 				let message = `DeepSeek API error (HTTP ${response.status})`;
 				try {
-					const parsed = (await response.json()) as JsonObject;
+					const parsed = await readJsonResponse(response, signal, provider.name);
 					const detail =
 						typeof parsed.error === "string"
-							? parsed.error
+							? boundedErrorMessage(parsed.error)
 							: parsed.error != null && typeof parsed.error === "object" && typeof parsed.error.message === "string"
-								? parsed.error.message
+								? boundedErrorMessage(parsed.error.message)
 								: typeof parsed.message === "string"
-									? parsed.message
+									? boundedErrorMessage(parsed.message)
 									: undefined;
 					if (detail !== undefined && detail.length > 0) message += `: ${detail}`;
 				} catch (error: unknown) {
 					if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 				}
 				const error = new WebError(message, "WEB_PROVIDER_ERROR");
-				if (isDegradableStatus(response.status)) markDegradable(error, response.status);
+				if (isDegradableStatus(response.status)) {
+					this.markFailureCooldown(provider, key, response.status);
+					markDegradable(error, response.status);
+				}
 				throw error;
 			}
-			return mapDeepSeekResponse((await response.json()) as DeepSeekResponse);
+			return mapDeepSeekResponse((await readJsonResponse(response, signal, provider.name)) as DeepSeekResponse);
 		} catch (error: unknown) {
 			if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error);
 			if (error instanceof WebError) throw error;
-			throw new WebError(`DeepSeek search request failed: ${String(error)}`, "WEB_PROVIDER_ERROR", { cause: error });
+			throw new WebError(`DeepSeek search request failed: ${boundedErrorMessage(error)}`, "WEB_PROVIDER_ERROR", {
+				cause: error,
+			});
 		}
 	}
 	/**
@@ -2424,6 +2725,8 @@ class UmWebSearchProvider implements WebSearchProvider {
 	invalidateCache() {
 		this.cacheGeneration += 1;
 		this.cache.clear();
+		this.keyCooldownUntil.clear();
+		this.providerCooldownUntil.clear();
 	}
 }
 /** The legacy reference a UM_WS_ reference migrates from (only the two defaults). */
@@ -2484,6 +2787,10 @@ function mergeSources(groups, maxResults) {
 	const cap = isPositiveInteger(maxResults) ? maxResults : void 0;
 	if (cap !== void 0 && sources.length > cap) return { sources: sources.slice(0, cap), truncated: true };
 	return { sources, truncated: false };
+}
+function capResult(result: WebSearchResult, maxResults: unknown): WebSearchResult {
+	if (!isPositiveInteger(maxResults) || result.sources.length <= maxResults) return result;
+	return { ...result, sources: result.sources.slice(0, maxResults), truncated: true };
 }
 //#endregion
 //#endregion
@@ -2649,17 +2956,21 @@ function apply(ctx, config) {
 		umbrella.invalidateCache();
 		void umbrella.prime().catch(() => {});
 	});
-	ctx.on("credentials/reference-updated", (ref) => {
-		const changedRef = normalizeCredentialRef(ref);
-		const opts = umbrella.resolveOptions();
-		const participates = opts.providers.some((provider) =>
-			provider.keys.some((key) => key.ref === changedRef || legacyRefOf(key.ref) === changedRef),
-		);
-		if (participates) {
-			umbrella.invalidateCache();
-			void umbrella.prime().catch(() => {});
-		}
-	});
+	ctx.on(
+		"credentials/reference-updated",
+		(ref) => {
+			const changedRef = normalizeCredentialRef(ref);
+			const opts = umbrella.resolveOptions();
+			const participates = opts.providers.some((provider) =>
+				provider.keys.some((key) => key.ref === changedRef || legacyRefOf(key.ref) === changedRef),
+			);
+			if (participates) {
+				umbrella.invalidateCache();
+				void umbrella.prime().catch(() => {});
+			}
+		},
+		{ prepend: true },
+	);
 	// Agents own sockets and must follow the plugin Fiber lifecycle. Test contexts
 	// may omit `effect`; Cordis contexts register the disposer automatically.
 	const effect = (ctx as unknown as { effect?: (execute: () => () => Promise<void>, label?: string) => unknown })
