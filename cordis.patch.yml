@@ -19,19 +19,18 @@
 #
 # Loader semantics: an id-targeted patch REPLACES the targeted row's whole
 # `config` — overrides are a shallow `target[key] = value` write, never a deep
-# merge, so restate EVERY key this override wants to keep. On DSH 0.4.0-alpha.2
+# merge, so restate EVERY key this override wants to keep. On DSH 0.4.x
 # the base `web` row's config only writes `fetchProvider: http`
-# (dsh-base/cordis.patch.yml:526-529); `searchProvider` is still a volatile
-# `WebRuntime.Config` key (dsh-web/lib/index.js:126-129) and is left unset in
-# base so selection is route-aware (`deepseek-official` on DeepSeek routes,
-# `deepseek-search-api` elsewhere — dsh-web/lib/index.js:231-238). Setting
+# (the installed base patch); `searchProvider` is still a volatile
+# `WebRuntime.Config` key and is left unset in base so selection is route-aware
+# (`deepseek-official` on DeepSeek routes, `deepseek-search-api` elsewhere). Setting
 # `searchProvider` here is what pins default search to this plugin; keeping
 # `fetchProvider: http` avoids dropping `http` and hitting
 # WEB_PROVIDER_AMBIGUOUS now that `web-deepseek-api` also registers
 # `deepseek-fetch-api`. If WebRuntime.Config adds keys, review them here too
 # (hardcode-index.md has the warning).
 #
-# Layer order (dsh-app-boot/lib/index.js:3126-3134): bundle patches apply in
+# Layer order: bundle patches apply in
 # `dsh.profile.bundles` order before the profile's own `cordis.patch.yml` (and
 # later --patch overlays), so a deployment can still pin another provider;
 # removing this bundle restores the base row's route-aware default selection.
