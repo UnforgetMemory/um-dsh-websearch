@@ -1,6 +1,6 @@
 {
 	"name": "um-dsh-websearch",
-	"version": "0.11.0",
+	"version": "0.11.1",
 	"description": "Multi-provider (Exa + Parallel + DeepSeek Official) web search strategy plugin for DeepSeek Harness >=0.4.0-alpha.2 <0.5.0-0: ordered providers[] list with per-provider paid-REST / free-anonymous tiers, per-key two-way fallback switches, multi-key ordered/random strategy, concurrent fan-out, an in-memory TTL result cache, UM_WS_-namespaced credential references, and an official-primitives SettingsForm card.",
 	"type": "module",
 	"main": "lib/index.js",

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-30
+
+### Changed
+
+- **Guided settings controls.** The default-provider field now lists configured
+  providers by localized name with an explicit inherited option, and concurrency,
+  source-wait, cache-TTL, and result-count fields use bounded native number
+  inputs. Invalid drafts are rejected instead of silently replaced with defaults;
+  concurrency and source-wait fields and the inherited option clear the
+  override, while blank cache TTL and result-count fields fall back to 60 and 5;
+  number errors clear while editing before being shown again on blur or save.
+
 ## [0.11.0] - 2026-12-28
 
 ### Changed
