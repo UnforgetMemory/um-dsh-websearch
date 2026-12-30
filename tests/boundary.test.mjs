@@ -1,6 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as pkg from "../lib/index.js";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+function hostRuntimeFromEnvironment() {
+	const explicit = process.env.DSH_RUNTIME_VERSION?.trim();
+	if (explicit) return explicit;
+	const installDir = process.env.DSH_INSTALL_DIR?.trim();
+	const electron = process.env.DSH_NODE_EXECUTABLE?.trim();
+	if (!installDir || !electron) return null;
+	try {
+		const script =
+			'const fs=require("node:fs");const path=require("node:path");console.log(JSON.parse(fs.readFileSync(path.join(process.env.DSH_INSTALL_DIR,"package.json"),"utf8")).version)';
+		return execFileSync(electron, ["-e", script], {
+			encoding: "utf8",
+			env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+		}).trim();
+	} catch {
+		return null;
+	}
+}
+
+const CURRENT_HOST_RUNTIME = hostRuntimeFromEnvironment();
 
 // Boundary-simulation suite (umreview P5 supplement): every edge from the
 // ADR-0004 boundary table exercised through the public runtime surface.
@@ -627,12 +649,7 @@ test("concurrent: an abort during the pool propagates WEB_ABORTED when nothing s
 	});
 	const ctrl = new AbortController();
 	const error = await withFetch(
-		async (url) => {
-			if (String(url).includes("parallel")) {
-				ctrl.abort("cancel");
-				throw new DOMException("aborted", "AbortError");
-			}
-			await new Promise((resolve) => setTimeout(resolve, 20));
+		async () => {
 			ctrl.abort("cancel");
 			throw new DOMException("aborted", "AbortError");
 		},
@@ -650,10 +667,19 @@ test("concurrent: a completed source survives an abort elsewhere (ADR-0009 D4)",
 		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
 	});
 	const ctrl = new AbortController();
+	let exaFinished;
+	const exaDone = new Promise((resolve) => {
+		exaFinished = resolve;
+	});
 	const result = await withFetch(
 		async (url) => {
-			if (String(url).includes("exa")) return exaOk(["https://fast.example/"]);
-			await new Promise((resolve) => setTimeout(resolve, 20));
+			if (String(url).includes("exa")) {
+				const response = exaOk(["https://fast.example/"]);
+				exaFinished();
+				return response;
+			}
+			await exaDone;
+			await new Promise((resolve) => setImmediate(resolve));
 			ctrl.abort("cancel");
 			throw new DOMException("aborted", "AbortError");
 		},
@@ -680,10 +706,19 @@ test("cache: an abort-truncated concurrent result is never cached", async () => 
 		[pkg.UM_WS_PARALLEL_API_KEY]: { value: "pk" },
 	});
 	const ctrl = new AbortController();
+	let exaFinished;
+	const exaDone = new Promise((resolve) => {
+		exaFinished = resolve;
+	});
 	await withFetch(
 		async (url) => {
-			if (String(url).includes("exa")) return exaOk(["https://fast.example/"]);
-			await new Promise((resolve) => setTimeout(resolve, 20));
+			if (String(url).includes("exa")) {
+				const response = exaOk(["https://fast.example/"]);
+				exaFinished();
+				return response;
+			}
+			await exaDone;
+			await new Promise((resolve) => setImmediate(resolve));
 			ctrl.abort("cancel");
 			throw new DOMException("aborted", "AbortError");
 		},
@@ -1060,57 +1095,107 @@ test("state machine: random strategy with a single key is stable", async () => {
 	assert.deepEqual(headers, ["k"]);
 });
 
-// ---- ADR-0008 manifest contract -------------------------------------------
-// The 0.2.1 `tool-web … waiting for web` failure was structural, not a missing
-// API: a plugin whose profile closure carries official @deepseek-ai packages
-// makes the profile-local copy shadow the installation copy for DSH row-name
-// resolution, and the 0.2.1 exact-version preflight then disables every row
-// whose resolved manifest pins an older runtime (0.2.0-rc.2 peers against the
-// 0.2.1 runtime). The profile installs `autoInstallPeers: false`, so declaring
-// the official family as peer + dev only keeps the profile closure empty and
-// every row resolves the installation copy — always the host's own version.
-// These assertions pin that structure so a "fix by version pin" cannot land.
-const DEV_FAMILY = "0.4.0-alpha.2";
-const CURRENT_HOST_RUNTIME = "0.4.0-rc.1";
+// ---- Git distribution manifest contract ----------------------------------
+// Desktop profiles do not auto-install peer dependencies for Git tarballs.
+// The package therefore carries a pinned DSH runtime closure for Git installs,
+// while peer declarations remain the compatibility contract for local links and
+// preflight. This gate keeps the closure explicit and reproducible.
+const DEV_FAMILY = "0.4.0-rc.2";
 // `<0.5.0-0` rather than `<0.5.0`: the host preflight compares with
 // `includePrerelease: true`, so a bare `<0.5.0` upper bound ADMITS `0.5.0-alpha.1`
 // — an unaudited next-family prerelease would load as compatible. The `-0`
 // sentinel excludes the whole 0.5.0 prerelease line while still admitting every
 // 0.4.x stable and prerelease (ADR-0009 D11, ADR-0015 D1).
-const HOST_FAMILY_WINDOW = ">=0.4.0-alpha.2 <0.5.0-0";
+const HOST_FAMILY_WINDOW = ">=0.4.0-rc.2 <0.5.0-0";
 
-function tupleOf(version) {
-	const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-	return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
+function semverOf(version) {
+	const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(version);
+	if (match === null) return null;
+	return { core: [Number(match[1]), Number(match[2]), Number(match[3])], prerelease: match[4]?.split(".") ?? [] };
 }
 
-function compareTuple(a, b) {
+function compareSemver(a, b) {
 	for (let index = 0; index < 3; index += 1) {
-		if (a[index] !== b[index]) return a[index] - b[index];
+		if (a.core[index] !== b.core[index]) return a.core[index] - b.core[index];
+	}
+	if (a.prerelease.length === 0 || b.prerelease.length === 0) {
+		if (a.prerelease.length === b.prerelease.length) return 0;
+		return a.prerelease.length === 0 ? 1 : -1;
+	}
+	const length = Math.max(a.prerelease.length, b.prerelease.length);
+	for (let index = 0; index < length; index += 1) {
+		if (a.prerelease[index] === undefined) return -1;
+		if (b.prerelease[index] === undefined) return 1;
+		const left = a.prerelease[index];
+		const right = b.prerelease[index];
+		if (left === right) continue;
+		const leftNumber = /^\d+$/.test(left) ? Number(left) : null;
+		const rightNumber = /^\d+$/.test(right) ? Number(right) : null;
+		if (leftNumber !== null && rightNumber !== null) return leftNumber - rightNumber;
+		if (leftNumber !== null) return -1;
+		if (rightNumber !== null) return 1;
+		return left < right ? -1 : 1;
 	}
 	return 0;
 }
 
-test("manifest: official packages stay out of the runtime dependency closure (ADR-0008)", async () => {
+test("manifest: Git distribution semver coverage distinguishes prereleases", () => {
+	assert.ok(compareSemver(semverOf("0.4.0-alpha.1"), semverOf("0.4.0-rc.2")) < 0);
+	assert.ok(compareSemver(semverOf("0.4.0-rc.2"), semverOf("0.4.0-rc.2")) === 0);
+	assert.ok(compareSemver(semverOf("0.4.0-rc.3"), semverOf("0.4.0-rc.2")) > 0);
+	assert.ok(compareSemver(semverOf("0.4.0"), semverOf("0.4.0-rc.2")) > 0);
+	assert.ok(compareSemver(semverOf("0.5.0-alpha.1"), semverOf("0.5.0-0")) > 0);
+});
+
+test("manifest: compatibility window covers the live DSH runtime when available", (context) => {
+	if (CURRENT_HOST_RUNTIME === null) {
+		context.skip("No live DSH runtime is available in this process");
+		return;
+	}
+	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+	const bounds = /^>=(\S+) <(\S+)$/.exec(manifest.engines.dsh);
+	assert.ok(bounds !== null, `engines.dsh must be a ">=lower <upper" window, got ${manifest.engines.dsh}`);
+	const hostVersion = semverOf(CURRENT_HOST_RUNTIME);
+	const lowerVersion = semverOf(bounds[1]);
+	const upperVersion = semverOf(bounds[2]);
+	assert.ok(
+		hostVersion !== null &&
+			lowerVersion !== null &&
+			upperVersion !== null &&
+			compareSemver(hostVersion, lowerVersion) >= 0 &&
+			compareSemver(hostVersion, upperVersion) < 0,
+		`engines.dsh ${manifest.engines.dsh} must cover the live host runtime ${CURRENT_HOST_RUNTIME}`,
+	);
+});
+
+test("manifest: Git distribution carries the pinned runtime closure", async () => {
 	const { readFileSync } = await import("node:fs");
 	const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-	// The core invariant: no official package may be installed into the profile.
-	// If one is, it competes with the installation copy and the exact-version
-	// preflight decides row admission against the wrong manifest.
-	const runtimeDeps = Object.keys(manifest.dependencies ?? {});
+	// Git installs do not auto-install peers in the desktop profile. Keep a
+	// nested, exact closure so a downloaded bundle imports without a local checkout.
+	const expectedRuntime = {
+		"@deepseek-ai/cordis": "4.3.0",
+		"@deepseek-ai/dsh-credentials": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-error": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-http-proxy": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-launch-environment": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-web": "0.4.0-rc.2",
+		"@deepseek-ai/schemastery": "3.21.0",
+	};
+	const sortEntries = (entries) => entries.sort(([a], [b]) => a.localeCompare(b));
 	assert.deepEqual(
-		runtimeDeps.filter((name) => name.startsWith("@deepseek-ai/")),
-		[],
-		"official @deepseek-ai packages must be peer + dev only; the DSH installation provides them at runtime (ADR-0008)",
+		sortEntries(Object.entries(manifest.dependencies ?? {}).filter(([name]) => name.startsWith("@deepseek-ai/"))),
+		sortEntries(Object.entries(expectedRuntime)),
+		"Git installs must carry the exact DSH runtime closure, including exact versions; peer declarations remain the compatibility contract",
 	);
 	// `engines.dsh` decides the compatibility preflight alone (peers are ignored
 	// when it is present), so it must pin the single supported 0.4.x family
-	// window and cover the live host runtime.
+	// window; the separate live-host test checks the detected runtime when available.
 	assert.equal(manifest.engines.node, ">=22.19.0");
 	assert.equal(manifest.engines.dsh, HOST_FAMILY_WINDOW);
 	const bounds = /^>=(\S+) <(\S+)$/.exec(manifest.engines.dsh);
 	assert.ok(bounds !== null, `engines.dsh must be a ">=lower <upper" window, got ${manifest.engines.dsh}`);
-	assert.equal(bounds[1], "0.4.0-alpha.2", "lower bound keeps the exact host prerelease suffix (ADR-0015 D1)");
+	assert.equal(bounds[1], "0.4.0-rc.2", "lower bound keeps the exact host prerelease suffix (ADR-0015 D1)");
 	assert.equal(bounds[2], "0.5.0-0", "upper bound keeps the -0 sentinel on the next minor (ADR-0015 D1)");
 	assert.equal(
 		manifest.scripts?.build,
@@ -1123,30 +1208,55 @@ test("manifest: official packages stay out of the runtime dependency closure (AD
 		"typecheck script uses the repository tsconfig",
 	);
 	assert.equal(manifest.devDependencies?.typescript, "7.1.2", "TypeScript-first source toolchain is pinned");
+	assert.equal(manifest.devDependencies?.["@deepseek-ai/cordis"], "4.3.0");
+	assert.equal(manifest.devDependencies?.["@deepseek-ai/schemastery"], "3.21.0");
+	assert.equal(manifest.devDependencies?.["@playwright/test"], "1.66.1");
+	assert.equal(manifest.devDependencies?.["@types/node"], "26.6.12");
+	assert.equal(manifest.devDependencies?.prettier, "3.10.3");
 	assert.equal(manifest.devDependencies?.["@deepseek-ai/dsh-http-proxy"], DEV_FAMILY);
-	assert.equal(manifest.dependencies?.undici, "8.12.4");
-	const hostTuple = tupleOf(CURRENT_HOST_RUNTIME);
-	assert.ok(
-		compareTuple(hostTuple, tupleOf(bounds[1])) >= 0 && compareTuple(hostTuple, tupleOf(bounds[2])) < 0,
-		`engines.dsh ${manifest.engines.dsh} must cover the current host runtime ${CURRENT_HOST_RUNTIME}`,
+	assert.equal(manifest.dependencies?.undici, "8.14.1");
+
+	const expectedPeers = {
+		"@deepseek-ai/cordis": ">=4.3.0 <5",
+		"@deepseek-ai/dsh-credentials": HOST_FAMILY_WINDOW,
+		"@deepseek-ai/dsh-http-proxy": HOST_FAMILY_WINDOW,
+		"@deepseek-ai/dsh-launch-environment": HOST_FAMILY_WINDOW,
+		"@deepseek-ai/dsh-web": HOST_FAMILY_WINDOW,
+		"@deepseek-ai/dsh-web-search-deepseek": HOST_FAMILY_WINDOW,
+		"@deepseek-ai/schemastery": ">=3.21.0 <4",
+	};
+	assert.deepEqual(
+		sortEntries(Object.entries(manifest.peerDependencies ?? {}).filter(([name]) => name.startsWith("@deepseek-ai/"))),
+		sortEntries(Object.entries(expectedPeers)),
+		"peer declarations must cover the complete supported DSH family",
 	);
-	for (const [name, range] of Object.entries(manifest.peerDependencies)) {
-		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(range, HOST_FAMILY_WINDOW, `peer ${name}`);
-	}
-	assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], ">=4.2.2-alpha.4 <5");
-	assert.equal(manifest.peerDependencies["@deepseek-ai/dsh-http-proxy"], HOST_FAMILY_WINDOW);
-	assert.equal(manifest.peerDependencies["@deepseek-ai/schemastery"], ">=3.20.2-alpha.4 <4");
-	for (const [name, version] of Object.entries(manifest.devDependencies)) {
-		if (name.startsWith("@deepseek-ai/dsh-")) assert.equal(version, DEV_FAMILY, `devDep ${name}`);
-	}
+	const expectedDevDsh = {
+		"@deepseek-ai/dsh-api-remotes": DEV_FAMILY,
+		"@deepseek-ai/dsh-client-locale": DEV_FAMILY,
+		"@deepseek-ai/dsh-client-ui-plugin-manager": DEV_FAMILY,
+		"@deepseek-ai/dsh-client-ui-primitives": DEV_FAMILY,
+		"@deepseek-ai/dsh-client-ui-settings": DEV_FAMILY,
+		"@deepseek-ai/dsh-credentials": DEV_FAMILY,
+		"@deepseek-ai/dsh-http-proxy": DEV_FAMILY,
+		"@deepseek-ai/dsh-launch-environment": DEV_FAMILY,
+		"@deepseek-ai/dsh-web": DEV_FAMILY,
+		"@deepseek-ai/dsh-web-search-deepseek": DEV_FAMILY,
+	};
+	assert.deepEqual(
+		sortEntries(
+			Object.entries(manifest.devDependencies ?? {}).filter(([name]) => name.startsWith("@deepseek-ai/dsh-")),
+		),
+		sortEntries(Object.entries(expectedDevDsh)),
+		"dev dependencies must cover the complete DSH client and runtime family",
+	);
 	const workspace = readFileSync(new URL("../pnpm-workspace.yaml", import.meta.url), "utf8");
 	// dsh-llm must be overridden to the host version (pnpm would otherwise
 	// resolve an older prerelease while dsh-web's peer spec is exact).
-	assert.match(workspace, /["']@deepseek-ai\/dsh-llm["']:\s*0\.4\.0-alpha\.2/u);
-	assert.match(workspace, /["']@deepseek-ai\/cordis["']:\s*4\.2\.2-alpha\.4/u);
-	assert.match(workspace, /["']@deepseek-ai\/schemastery["']:\s*3\.20\.2-alpha\.4/u);
-	// the family must ride the release-age whitelist or fresh installs fall back
+	assert.match(workspace, /^[ \t]*["']@deepseek-ai\/dsh-llm["']:\s*0\.4\.0-rc\.2\s*$/mu);
+	assert.match(workspace, /^[ \t]*["']@deepseek-ai\/cordis["']:\s*4\.3\.0\s*$/mu);
+	assert.match(workspace, /^[ \t]*["']@deepseek-ai\/schemastery["']:\s*3\.21\.0\s*$/mu);
+	// Release-age exceptions are temporary; the block may be empty after the family ages past the gate.
+	assert.match(workspace, /^minimumReleaseAge:\s*1440\s*$/mu);
 	assert.match(workspace, /minimumReleaseAgeExclude:/u);
-	assert.match(workspace, /["']@deepseek-ai\/dsh-web@0\.4\.0-alpha\.2["']/u);
-	assert.match(workspace, /["']@deepseek-ai\/dsh-http-proxy@0\.4\.0-alpha\.2["']/u);
+	assert.doesNotMatch(workspace, /@deepseek-ai\/(?:cordis|cosmokit|schemastery)@/u);
 });
