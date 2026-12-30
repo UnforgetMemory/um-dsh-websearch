@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-30
+
+### Changed
+
+- **Refresh the public DSH dependency family.** Update the runtime and development
+  closure to DSH `0.4.0-rc.2`, Cordis `4.3.0`, Schemastery `3.21.0`, Prettier
+  `3.10.3`, and Node types `26.6.12`; upgrade the pinned transport from
+  `undici@8.12.4` to `undici@8.14.1`.
+- **Support GitHub bundle installation.** Carry the tested DSH runtime closure
+  in Git installs because desktop profiles do not auto-install peer dependencies;
+  keep peer ranges for compatibility checks and preserve the local-link workflow.
+
+### Tests
+
+- The default `pnpm test` gate includes the peer-disabled Git pack/install smoke test and Chromium; CI also checks the exact release-age exceptions against registry publish times.
+
 ## [0.11.1] - 2026-12-30
 
 ### Changed
@@ -471,7 +487,7 @@ more defects in code whose tests were already green.
   `Config` identity and the plugin name, and every foreign row rides through
   untouched. Regression tests pin the llm-pi-ai pass-through, the wrapper
   match, and the own-row enforcement; an end-to-end script drives the real
-  cordis dispatch (`.workbuddy/tmp/verify-scoped-waterfall.mjs`)
+  cordis dispatch (a standalone verification script)
 - **A section that passes the schema but breaks a cross-field invariant now
   fails its own load.** The loader's init resolution runs the schema only, and
   the pre-persist waterfall does not exist yet while the entry itself is being

@@ -274,7 +274,7 @@ const UM_PROVIDER_ID = "um-web-search";
 /** Legacy provider id kept as a thin alias for `searchProvider: exa` deployments. */
 const EXA_PROVIDER_ID = "exa";
 /** Version string carried by the user-agent and the MCP client info. */
-const VERSION = "0.11.1";
+const VERSION = "0.11.2";
 /** Attribution header sent on every request. Bump with the package version. */
 const USER_AGENT = `um-dsh-websearch/${VERSION}`;
 /** MCP protocol version this client speaks. */
@@ -2923,7 +2923,7 @@ function apply(ctx, config) {
 	//   cordis 4.2.1+ (DSH 0.3/0.4)   waterfall("internal/config", fiber, next)
 	//                                 -> this = null, args = (fiber, next)
 	//
-	// Verified on cordis 4.0.5 and 4.2.2-alpha.3 (lib/index.js:700,984-1001).
+	// Verified on cordis 4.0.5 and the pinned 4.3.0 baseline; current hosts may carry newer 4.3.x prereleases.
 	// Reading only `this.runtime` — the pre-0.3 rule — makes every 0.3 host skip
 	// the guard and run the validation nowhere: a silent no-op, not an error.
 	// Without the scope every foreign plain-object section rode this schema —
