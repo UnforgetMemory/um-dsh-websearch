@@ -1,7 +1,7 @@
 {
 	"name": "um-dsh-websearch",
-	"version": "0.11.1",
-	"description": "Multi-provider (Exa + Parallel + DeepSeek Official) web search strategy plugin for DeepSeek Harness >=0.4.0-alpha.2 <0.5.0-0: ordered providers[] list with per-provider paid-REST / free-anonymous tiers, per-key two-way fallback switches, multi-key ordered/random strategy, concurrent fan-out, an in-memory TTL result cache, UM_WS_-namespaced credential references, and an official-primitives SettingsForm card.",
+	"version": "0.11.2",
+	"description": "Multi-provider (Exa + Parallel + DeepSeek Official) web search strategy plugin for DeepSeek Harness >=0.4.0-rc.2 <0.5.0-0: ordered providers[] list with per-provider paid-REST / free-anonymous tiers, per-key two-way fallback switches, multi-key ordered/random strategy, concurrent fan-out, an in-memory TTL result cache, UM_WS_-namespaced credential references, and an official-primitives SettingsForm card.",
 	"type": "module",
 	"main": "lib/index.js",
 	"exports": {
@@ -18,7 +18,8 @@
 		"dev:version:reset": "node scripts/dev-version.mjs --reset",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
-		"test": "pnpm run build && pnpm run typecheck && node --test tests/plugin.test.mjs tests/boundary.test.mjs tests/render.test.mjs tests/version.test.mjs",
+		"check:release-age": "node scripts/check-release-age-excludes.mjs",
+		"test": "pnpm run build && pnpm run typecheck && node --test tests/plugin.test.mjs tests/boundary.test.mjs tests/render.test.mjs tests/version.test.mjs tests/git-distribution.test.mjs tests/release-age.test.mjs && pnpm run test:visual",
 		"test:visual": "pnpm build:check && node tests/render-visual.mjs && playwright test",
 		"test:visual:update": "pnpm build:check && node tests/render-visual.mjs && playwright test --update-snapshots"
 	},
@@ -45,36 +46,43 @@
 	"license": "MIT",
 	"engines": {
 		"node": ">=22.19.0",
-		"dsh": ">=0.4.0-alpha.2 <0.5.0-0"
+		"dsh": ">=0.4.0-rc.2 <0.5.0-0"
 	},
 	"peerDependencies": {
-		"@deepseek-ai/cordis": ">=4.2.2-alpha.4 <5",
-		"@deepseek-ai/dsh-credentials": ">=0.4.0-alpha.2 <0.5.0-0",
-		"@deepseek-ai/dsh-http-proxy": ">=0.4.0-alpha.2 <0.5.0-0",
-		"@deepseek-ai/dsh-launch-environment": ">=0.4.0-alpha.2 <0.5.0-0",
-		"@deepseek-ai/dsh-web": ">=0.4.0-alpha.2 <0.5.0-0",
-		"@deepseek-ai/dsh-web-search-deepseek": ">=0.4.0-alpha.2 <0.5.0-0",
-		"@deepseek-ai/schemastery": ">=3.20.2-alpha.4 <4"
+		"@deepseek-ai/cordis": ">=4.3.0 <5",
+		"@deepseek-ai/dsh-credentials": ">=0.4.0-rc.2 <0.5.0-0",
+		"@deepseek-ai/dsh-http-proxy": ">=0.4.0-rc.2 <0.5.0-0",
+		"@deepseek-ai/dsh-launch-environment": ">=0.4.0-rc.2 <0.5.0-0",
+		"@deepseek-ai/dsh-web": ">=0.4.0-rc.2 <0.5.0-0",
+		"@deepseek-ai/dsh-web-search-deepseek": ">=0.4.0-rc.2 <0.5.0-0",
+		"@deepseek-ai/schemastery": ">=3.21.0 <4"
 	},
 	"devDependencies": {
-		"@deepseek-ai/cordis": "~4.2.2-alpha.4",
-		"@deepseek-ai/dsh-api-remotes": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-client-locale": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-client-ui-plugin-manager": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-client-ui-primitives": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-client-ui-settings": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-credentials": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-http-proxy": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-launch-environment": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-web": "0.4.0-alpha.2",
-		"@deepseek-ai/dsh-web-search-deepseek": "0.4.0-alpha.2",
-		"@deepseek-ai/schemastery": "~3.20.2-alpha.4",
-		"@playwright/test": "^1.66.1",
-		"@types/node": "^24.10.1",
-		"prettier": "3.8.5",
+		"@deepseek-ai/cordis": "4.3.0",
+		"@deepseek-ai/dsh-api-remotes": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-client-locale": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-client-ui-plugin-manager": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-client-ui-primitives": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-client-ui-settings": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-credentials": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-http-proxy": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-launch-environment": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-web": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-web-search-deepseek": "0.4.0-rc.2",
+		"@deepseek-ai/schemastery": "3.21.0",
+		"@playwright/test": "1.66.1",
+		"@types/node": "26.6.12",
+		"prettier": "3.10.3",
 		"typescript": "7.1.2"
 	},
 	"dependencies": {
-		"undici": "8.12.4"
+		"@deepseek-ai/cordis": "4.3.0",
+		"@deepseek-ai/dsh-credentials": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-error": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-http-proxy": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-launch-environment": "0.4.0-rc.2",
+		"@deepseek-ai/dsh-web": "0.4.0-rc.2",
+		"@deepseek-ai/schemastery": "3.21.0",
+		"undici": "8.14.1"
 	}
 }
