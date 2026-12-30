@@ -1,6 +1,6 @@
 <!--
 createdAt: 2026-09-24 09:47:56 +08:00 (本地时钟 Get-Date)
-updatedAt: 2026-12-21 17:12:00 +08:00 (本地时钟 Get-Date)
+updatedAt: 2026-12-30 16:53:33 +08:00 (本地时钟 Get-Date)
 -->
 # ADR-0006: DSH 0.1.7 适配（设置子系统重写 + 官方 primitives 卡片重建）
 
@@ -142,7 +142,7 @@ supporting fields declared for live updates … custom settings plugins must ada
   断言 `um-web-search` 行存在且 `web` 行 `config` 同时含 `searchProvider: um-web-search` 与
   `fetchProvider: http`。这是唯一能证明 bundle 层与 loader 真的能挂载的证据。
 - 单测（node:test）+ Playwright 视觉/交互套件同步重做；不允许为过测降低标准。
-- **已执行的证据（2026-09-24）**：临时 profile `C:\Users\um\.dsh\profiles\dsh017test`
+- **已执行的证据（2026-09-24）**：临时 profile `dsh017test`（路径由 DSH_HOME 决定）
   （`@deepseek-ai/dsh-base@0.1.7-alpha.2` + 本包 `link:`）执行 `dsh --profile dsh017test --dump-config` 输出：
 
   ```

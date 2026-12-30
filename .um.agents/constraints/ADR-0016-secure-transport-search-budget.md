@@ -1,6 +1,6 @@
 <!--
 createdAt: 2026-12-27 12:52:24 +08:00 (本地时钟)
-updatedAt: 2026-12-27 13:06:00 +08:00 (本地时钟)
+updatedAt: 2026-12-30 18:49:34 +08:00 (本地时钟)
 -->
 # ADR-0016: 安全传输与搜索预算收口
 
@@ -19,7 +19,7 @@ updatedAt: 2026-12-27 13:06:00 +08:00 (本地时钟)
 
 ## Decision
 
-1. 插件直接发出的 Exa、Parallel、匿名 MCP 和 DeepSeek Messages 请求使用 `undici@8.12.4`；每个 origin 缓存一个 Agent，lookup 只能返回 DNS 预检通过的地址，TLS 连接继续使用原始 hostname 作为 server name。
+1. 插件直接发出的 Exa、Parallel、匿名 MCP 和 DeepSeek Messages 请求使用 `undici@8.14.1`；每个 origin 缓存一个 Agent，lookup 只能返回 DNS 预检通过的地址，TLS 连接继续使用原始 hostname 作为 server name。
 2. DSH 代理路由通过 `@deepseek-ai/dsh-http-proxy` 的 `proxyRouteFor()` 复用官方 dispatcher；代理负责的目标解析属于代理信任边界，插件不关闭宿主 dispatcher。
 3. 付费端点强制 HTTPS；匿名 MCP 可以使用显式允许的公共 HTTP 端点。所有端点拒绝私有/回环/link-local/metadata/组播/未指定地址和 DNS 解析到私网的结果，直接连接禁止重定向。
 4. DeepSeek 使用插件内的 Anthropic Messages adapter，保持官方请求体、认证头、错误分类和 `web_search_tool_result` 映射，但走统一 pinned transport。
@@ -34,7 +34,7 @@ updatedAt: 2026-12-27 13:06:00 +08:00 (本地时钟)
 
 ## Consequences
 
-- Node.js 最低版本提升到 `>=22.19.0`，与 `undici@8.12.4` 的 engine 要求一致。
+- Node.js 最低版本提升到 `>=22.19.0`，与 `undici@8.14.1` 的 engine 要求一致。
 - 依赖 HTTP 付费自建端点的配置需要迁移到 HTTPS；代理用户必须维护代理端目标 allowlist。
 - DSH 官方 DeepSeek provider 不再是运行时实现依赖，但请求协议和默认参数保持兼容。
 - `lib/index.js` 仍是生成产物，所有行为修改必须从 `src/index.ts` 进入并通过构建/回归门禁。

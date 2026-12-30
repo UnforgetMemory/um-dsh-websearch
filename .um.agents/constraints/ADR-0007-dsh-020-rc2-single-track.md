@@ -1,6 +1,6 @@
 <!--
 createdAt: 2026-09-29 23:59:00 +08:00 (本地时钟)
-updatedAt: 2026-09-29 23:59:00 +08:00 (本地时钟)
+updatedAt: 2026-12-30 16:53:33 +08:00 (本地时钟)
 -->
 # ADR-0007: DSH 0.2.0-rc.2 单线收窄（桌面版对齐 + semver 预发布解析缺陷修复）
 
@@ -11,7 +11,7 @@ updatedAt: 2026-09-29 23:59:00 +08:00 (本地时钟)
 
 ## 背景
 
-DeepSeek Harness Desktop（`C:\Users\um\AppData\Local\Programs\DeepSeek Harness`，Electron 44）内置全套
+DeepSeek Harness Desktop（Electron 44 安装目录，路径因用户环境而异）内置全套
 `@deepseek-ai/*@0.2.0-rc.2`（`resources/runtime/primary-runtime/runtime.json` 的
 `desktopVersion: "0.2.0-rc.2"`；app.asar 内 `dsh/node_modules/@deepseek-ai/*` 逐一核实），与 GitHub
 最新 release `dsh-v0.2.0-rc.2`（2026-09-29）一致——桌面端即最新版。插件 0.7.0 已装进 desktop profile
