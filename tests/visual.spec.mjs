@@ -320,6 +320,62 @@ test("an unparseable providers draft is refused instead of coerced to an empty l
 
 // ─── pre-write validation (the client-side mirror of the Host invariants) ───
 
+test("default provider dropdown stages a named option and restores inheritance", async ({ page }) => {
+	await open(page);
+	const provider = page.getByRole("combobox", { name: "默认数据源" });
+	await expect(provider).toHaveValue("");
+	await expect(provider.locator("option:checked")).toHaveText("使用组合层默认值（Exa）");
+	await provider.selectOption({ label: "Parallel" });
+	await expect(provider).toHaveValue("parallel");
+	expect(await scopeCalls(page)).toEqual([]);
+	await saveButton(page).click();
+	await expect
+		.poll(async () => (await scopeCalls(page)).map((call) => call.ops))
+		.toEqual([[{ op: "set", path: ["defaultProvider"], value: "parallel" }]]);
+	await provider.selectOption("");
+	await expect(provider.locator("option:checked")).toHaveText("使用组合层默认值（Exa）");
+	await saveButton(page).click();
+	await expect.poll(async () => (await scopeCalls(page))[1]?.ops).toEqual([{ op: "unset", path: ["defaultProvider"] }]);
+});
+
+test("numeric controls announce invalid ranges and save corrected values as numbers", async ({ page }) => {
+	await open(page);
+	const concurrency = page.getByRole("spinbutton", { name: "并发数" });
+	await expect(concurrency).toHaveAttribute("min", "1");
+	await expect(concurrency).toHaveAttribute("max", "8");
+	await expect(concurrency).toHaveAttribute("step", "1");
+	await concurrency.fill("2.5");
+	await expect(concurrency).toHaveValue("2.5");
+	await expect(page.locator(".dsh-settings-form")).toHaveAttribute("data-invalid", "true");
+	// The fixture replaces DOM nodes on every render; re-focus its current input.
+	await concurrency.evaluate((input) => {
+		input.focus();
+		input.blur();
+	});
+	await expect(concurrency).toHaveAttribute("aria-invalid", "true");
+	await expect(page.getByText("并发数必须是 1–8 的整数。")).toBeVisible();
+	await expect(saveButton(page)).toBeDisabled();
+	expect(await scopeCalls(page)).toEqual([]);
+	await concurrency.fill("8");
+	await expect(concurrency).toHaveAttribute("aria-invalid", "false");
+	await saveButton(page).click();
+	await expect
+		.poll(async () => (await scopeCalls(page))[0]?.ops)
+		.toEqual([{ op: "set", path: ["concurrency"], value: 8 }]);
+});
+
+test("an incomplete number is not mistaken for an empty override", async ({ page }) => {
+	await open(page);
+	const concurrency = page.getByRole("spinbutton", { name: "并发数" });
+	await concurrency.fill("");
+	await expect.poll(async () => (await state(page)).concurrency.text).toBe("");
+	await expect(saveButton(page)).toBeEnabled();
+	await concurrency.press("-");
+	await expect(page.locator(".dsh-settings-form")).toHaveAttribute("data-invalid", "true");
+	await expect(saveButton(page)).toBeDisabled();
+	expect(await scopeCalls(page)).toEqual([]);
+});
+
 test("a doomed candidate is refused before the wire with a specific warning", async ({ page }) => {
 	await open(page);
 	// "ghost" passes the string schema but breaks the default-provider

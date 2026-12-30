@@ -37,7 +37,7 @@ const snapshot = {
 	writable: true,
 	revision: 7,
 	mode: "host",
-	base: { enabled: true },
+	base: { enabled: true, defaultProvider: "exa" },
 	user: { enabled: false },
 	value: {
 		enabled: false,
@@ -95,6 +95,7 @@ const html = `<!doctype html>
 <style>
 :root{--dsw-alias-bg-base:#101014;--dsw-alias-bg-layer-2:#1a1a20;--dsw-alias-bg-layer-3:#202028;--dsw-alias-border-l2:#33333d;--dsw-alias-border-l3:#3a3a46;--dsw-alias-label-primary:#ececf1;--dsw-alias-label-secondary:#a8a8b4;--dsw-alias-label-tertiary:#70707e;--dsw-alias-label-dimmed:#5a5a68;--dsw-alias-brand-primary:#4d9fff;--dsw-alias-state-error-primary:#ff5c6c;--dsw-alias-interactive-bg-hover:#2a2a33;--dsw-alias-label-error:#ff5c6c}
 *{box-sizing:border-box}
+:root{color-scheme:dark;--dsw-alias-border-l4:var(--dsw-alias-border-l3);--dsw-radius-md:8px}
 body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-family:"Segoe UI",system-ui,sans-serif;margin:0;padding:16px}
 #card-root{width:640px;max-width:100%}
 .dsh-settings-form{display:flex;flex-direction:column;gap:12px;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
@@ -163,30 +164,21 @@ var R = (function () {
     if (typeof type === "function") return { thunk: type, props: props };
     return { type: type, props: props };
   }
-  function create(type, config) {
-    var props = {};
-    for (var k in (config || {})) if (k !== "key") props[k] = config[k];
-    var kids = flat([].slice.call(arguments, 2));
-    if (kids.length > 0) props.children = kids.length === 1 ? kids[0] : kids;
-    // Only a function component is a thunk; a host element (and a Fragment
-    // symbol) must keep its type or dom() would call it as a function.
-    if (typeof type === "function") return { thunk: type, props: props };
-    return { type: type, props: props };
-  }
   function applyProps(el, props) {
     for (var key in props) {
       if (key === "children") continue;
       var v = props[key];
       // Value-like props must land even when empty ("" / false): a controlled
       // input's blank value is meaningful, not an absent attribute.
-      if (key === "value") { el.value = v === undefined || v === null ? "" : String(v); continue; }
+      if (key === "value") { if (el.tagName !== "SELECT") el.value = v === undefined || v === null ? "" : String(v); continue; }
       if (key === "checked" || key === "disabled" || key === "open") { el[key] = v === true; continue; }
+      if (key.indexOf("aria-") === 0 && typeof v === "boolean") { el.setAttribute(key, String(v)); continue; }
       if (v === undefined || v === null || v === false) continue;
       if (typeof v === "function") {
         if (key.slice(0, 2) !== "on") continue;
         var event = key.slice(2).toLowerCase();
         // React's onChange is the input event, not the DOM change event.
-        if (event === "change") { el.addEventListener("input", v); el.addEventListener("change", v); }
+        if (event === "change" && el.tagName === "INPUT") el.addEventListener("input", v);
         else el.addEventListener(event, v);
         continue;
       }
@@ -195,6 +187,7 @@ var R = (function () {
         continue;
       }
       if (key === "className") { el.className = v; continue; }
+      if (key === "htmlFor") { el.htmlFor = v; continue; }
       if (v === true) { el.setAttribute(key, ""); continue; }
       if (typeof v === "object") continue;
       el.setAttribute(key, String(v));
@@ -213,7 +206,7 @@ var R = (function () {
     }
     if (typeof node !== "object") return null;
     if (node.thunk) {
-      var savedHooks = hooks, savedIdx = hIdx, savedSlot = frameIndex;
+      var savedHooks = hooks, savedIdx = hIdx;
       // The frame is keyed by the component's position in the render order and
       // REUSED across renders, so useState/useRef keep their values; a fresh
       // frame per render would reset every hook on each repaint.
@@ -222,7 +215,7 @@ var R = (function () {
       hIdx = 0;
       var out = node.thunk(node.props);
       var collected = hooks;
-      hooks = savedHooks; hIdx = savedIdx; frameIndex = savedSlot;
+      hooks = savedHooks; hIdx = savedIdx;
       var el = dom(out);
       if (el !== null) el.__umHooks = collected;
       return el;
@@ -236,6 +229,7 @@ var R = (function () {
       var child = dom(kids[j]);
       if (child !== null) host.appendChild(child);
     }
+    if (node.type === "select" && node.props.value !== undefined) host.value = String(node.props.value);
     return host;
   }
   function flushEffects() {
@@ -265,8 +259,8 @@ var R = (function () {
   }
   r.Fragment = Symbol.for("react.fragment");
   r.createElement = ce;
-  r.jsx = create;
-  r.jsxs = create;
+  // JSX runtime receives a key as its third argument, not a child.
+  r.jsx = r.jsxs = function (type, props) { return ce(type, props); };
   r.useState = function (init) {
     // The setter must keep its OWN frame: the module-level hooks variable is
     // restored to the parent frame (null at the root) once the component call
@@ -689,7 +683,12 @@ var scope = {
   mutate: function (ops, expectedRevision) {
     scopeCalls.push({ ops: JSON.parse(JSON.stringify(ops)), expectedRevision: expectedRevision });
     if (rejectMutations) return Promise.resolve(false);
-    snapshot = { status: snapshot.status, writable: snapshot.writable, mode: snapshot.mode, base: snapshot.base, user: snapshot.user, revision: (snapshot.revision || 0) + 1, value: applyOps(snapshot.value, ops) };
+    var value = applyOps(snapshot.value, ops);
+    for (var op of ops) {
+      var field = op.path[0];
+      if (op.op === "unset" && Object.hasOwn(snapshot.base, field)) value[field] = snapshot.base[field];
+    }
+    snapshot = { ...snapshot, user: applyOps(snapshot.user, ops), revision: (snapshot.revision || 0) + 1, value: value };
     notify();
     return Promise.resolve(true);
   },
