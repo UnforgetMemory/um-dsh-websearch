@@ -177,9 +177,9 @@ Settings are edited in the **Settings → Plugins → UM Web Search** card and p
 
 The Plugins page row first shows a one-line **effective strategy summary** (enabled sources in order → concurrency, or an "unavailable" note when everything is off). Expanding it renders the official `SettingsForm`:
 
-- **Master switch, default provider, concurrency, per-source max wait, cache** — edited right in the row; the default per-source wait is 24 seconds and the default total search budget is 55 seconds
+- **Behaviour** — the default-provider dropdown lists configured providers by name. Choose “Use composition default” and save to remove an override. Concurrency, per-source max wait, and cache TTL accept only whole numbers in the stated ranges; leaving concurrency or per-source max wait blank restores its inherited default, while a blank cache TTL saves 60 seconds. Invalid entries are not silently replaced with defaults.
 - **Provider list** — each row carries a role badge (`Default` / `Fallback` / `Off`), ↑↓ ordering, an enable switch, and "Configure…"
-- **Provider details** — a modal that edits one provider's tiers, endpoints, keys, and parameters, with each key showing a **configured / not configured** badge
+- **Provider details** — a modal for one provider’s tiers, endpoints, keys, and parameters. The default result count must be a whole number from 1 to 20; a blank value saves 5. Each key shows a **configured / not configured** badge.
 
 <a id="fallback"></a>
 
