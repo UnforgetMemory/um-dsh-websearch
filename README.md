@@ -4,7 +4,7 @@
 
 # 🌊 um-dsh-websearch
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.2%20%3C0.5.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D22.19.0-2ea44f?style=flat-square)](https://nodejs.org) [![TypeScript](https://img.shields.io/badge/TypeScript-7.1.2-3178c6?style=flat-square)](https://www.typescriptlang.org/) [![Tests](https://img.shields.io/badge/tests-node%3Atest%20%2B%20Playwright-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
+[![License: MIT](https://img.shields.io/badge/License-MIT-4d9fff?style=flat-square)](./LICENSE) [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.4.0--rc.2%20%3C0.5.0--0-4d9fff?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness) [![Node](https://img.shields.io/badge/Node-%3E%3D22.19.0-2ea44f?style=flat-square)](https://nodejs.org) [![TypeScript](https://img.shields.io/badge/TypeScript-7.1.2-3178c6?style=flat-square)](https://www.typescriptlang.org/) [![Tests](https://img.shields.io/badge/tests-node%3Atest%20%2B%20Playwright-blueviolet?style=flat-square)](./tests) [![Lang](https://img.shields.io/badge/lang-CN%20%7C%20EN-8a6d3b?style=flat-square)](./README.en.md) <a href="https://ko-fi.com/unforgetmemory" target="_blank" rel="nofollow"><img src="https://img.shields.io/badge/donate-Ko--fi-ff5f5f?logo=ko-fi&style=flat-square" alt="Ko-fi" style="max-width:100%"></a>
 
 **为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供的多源网页搜索插件** —— 一个 provider 之下，让 Exa、Parallel 与 DeepSeek 官方一起出海 🌊
 
@@ -69,18 +69,18 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 
 | 依赖 | 要求 |
 | --- | --- |
-| DeepSeek Harness | **≥ 0.4.0-alpha.2 且 < 0.5.0-0**（兼容当前 Desktop 0.4.0-rc.1；开发依赖基线为 alpha.2；本次适配见 [ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)，历史窗口见 [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md) / [ADR-0009](./.um.agents/constraints/ADR-0009-dsh-030-performance-visual.md) / [ADR-0008](./.um.agents/constraints/ADR-0008-dsh-021-rc2-peer-only-closure.md)；0.3.x 宿主请使用 0.9.0） |
-| Node.js | `>=22.19.0`（undici pinned transport；当前 Desktop 运行时更高） |
+| DeepSeek Harness | **≥ 0.4.0-rc.2 且 < 0.5.0-0**（兼容当前 Desktop 0.4.1-alpha.1；公开开发依赖族为 rc.2；历史窗口见 ADR-0015 / ADR-0014 / ADR-0009 / ADR-0008；0.3.x 宿主请使用 0.9.0） |
+| Node.js | `>=22.19.0`（undici 8.14.1 pinned transport；当前 Desktop 运行时更高） |
 | TypeScript（仅源码开发/构建） | 7.1.2（devDependency；`pnpm typecheck` 类型检查、`pnpm build` 构建） |
 
-> ⚠️ **为什么是 `>=0.4.0-alpha.2 <0.5.0-0`，以及旧桌面安装何时需要重装**
-> `0.4.0-alpha.1 → 0.4.0-alpha.2`：下界原样带 `-alpha.2` 后缀以匹配当前预发布运行版；上界 `<0.5.0-0` 用 `-0` 哨兵挡住未审计的 `0.5.0-*` 预发布（宿主 preflight 用 `includePrerelease: true` 比较，裸 `<0.5.0` 会放行 `0.5.0-alpha.x`），同时接纳整个 `0.4.x`。Cordis peer `>=4.2.2-alpha.4 <5`、Schemastery peer `>=3.20.2-alpha.4 <4`，开发依赖、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 全族对齐宿主 `0.4.0-alpha.2`、`cordis@4.2.2-alpha.4`、`schemastery@3.20.2-alpha.4`（[ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)）。这是 single-track 窗口：`0.4.0-alpha.1` 及更早的 `0.4.x` 预发布不在内，`0.3.x` 宿主请使用 0.9.0。
+> ⚠️ **为什么是 `>=0.4.0-rc.2 <0.5.0-0`，以及旧桌面安装何时需要重装**
+> 当前公开依赖族以 DSH `0.4.0-rc.2`、Cordis `4.3.0`、Schemastery `3.21.0` 为基线；上界 `<0.5.0-0` 继续用 `-0` 哨兵挡住未经审计的下一主版本预发布。Desktop profile 不会自动安装 peer，因此 `0.11.2` 的本地 link 与 Git tarball 都使用 manifest 声明的固定官方运行时闭包；当前 Desktop 本地 link 已验证为 active/schema。
 > 🧱 **TypeScript-first**：Host 与浏览器半边分别以 `src/index.ts`、`src/client.ts` 为维护源码，`pnpm build`（TypeScript 7.1.2，`scripts/build.mjs`）生成 `lib/index.js`、`lib/client.js`；包入口、设置卡单文件 wrapper、`um-web-search` 命名空间与 `providers[]` 结构保持不变。`pnpm typecheck` 执行 `tsc -p tsconfig.json --noEmit`；客户端构建产物仍保持 `window.__ModuleLoader__.load` 单文件形态。
-> `0.3.x → 0.4.0-alpha.1`（历史，ADR-0014）：旧窗口 `<0.4.0-0` 会拒绝 `0.4.0-alpha.1`（`incompatible-version`，bundle 被整包跳过）。当时新下界原样带 `-alpha.1` 后缀；客户端 `inject` 的关联服务键改为 `remote:credentials`（cordis 4.2.2 的 `:` 键语法），依赖基线与锁文件全族对齐 `0.4.0-alpha.1`（[ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)）。
+> `0.3.x → 0.4.0-alpha.1`（历史，ADR-0014）：旧窗口 `<0.4.0-0` 会拒绝 `0.4.0-alpha.1`（`incompatible-version`，bundle 被整包跳过）。当时新下界原样带 `-alpha.1` 后缀；客户端 `inject` 的关联服务键改为 `remote:credentials`（cordis 4.2.2 的 `:` 键语法），依赖基线与锁文件全族对齐 `0.4.0-alpha.1`（ADR-0014）。
 > `0.2.1 → 0.3.0`：cordis 4.2.1 把 `internal/config` 瀑布的调用形态从 `waterfall(fiber, 事件, config, next)` 改成 `waterfall(事件, fiber, next)`——监听器里的 fiber 从 `this` 移到首参，`this` 变成 `undefined`。旧代码只读 `this` 上的 runtime 做作用域判别，于是在 0.3 宿主上**校验静默失效**（能加载、能搜索，但跨字段不变量不再生效）。当前实现同时兼容 `this` 与首参 fiber 两种形态（ADR-0009 D2）。
 > `0.1.7 → 0.2.0`：预发布版只被同 `[major,minor,patch]` 元组的比较器命中，旧窗口会把运行时闭包解析到 0.1.7-rc.2（ADR-0007）。
 > `0.2.0 → 0.2.1`：0.7.0 仍把官方包写在 `dependencies`，在 0.2.1 桌面版下闭包被钉在 0.2.0-rc.2；0.2.1 新增的「精确版本」兼容性 preflight 按 **profile 实际解析到的副本**判定，把 `web` 行整行禁用 → `ctx.web` 缺席 → `tool-web (@deepseek-ai/dsh-tool-web): waiting for web`（ADR-0008）。
-> 修复：官方包改为 **peer + dev-only**（profile 的 `autoInstallPeers: false` 使它们不进入依赖闭包），运行时由 DSH 安装目录提供。**从 0.7.0 或更早版本升级、且 profile 曾 hoist 官方副本的桌面端必须「卸载 → 重装」**（hoisted 的官方副本不会自动消失）；0.7.1 及之后的 peer/dev-only 安装可直接重新组合或重启。重装会把插件行恢复为出厂配置，请在设置卡里重新填写一次。
+> 历史修复：旧版本曾使用 **peer + dev-only**，以避免旧 Desktop profile hoist 官方副本。`0.11.2` 的共享 manifest 改为在本地 link 与 Git 分发中都携带固定官方运行时闭包，因为 desktop profile 的 `autoInstallPeers=false` 不会自动安装 peer。更新 bundle 后，插件管理器会重新组合 profile，设置命名空间与配置结构保持不变。
 
 <a id="quickstart"></a>
 
@@ -90,7 +90,10 @@ MCP 传输使用协议版本 `2025-06-18`（JSON-RPC over streamable HTTP）；P
 # 如果 Desktop 未把 dsh 加入 PATH，直接使用随应用安装的 CLI
 $dsh = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"
 & $dsh plugin --profile web add (Get-Location).Path                 # 本地 checkout
-& $dsh plugin --profile web add github:UnforgetMemory/um-dsh-websearch
+# 请从已审核的 GitHub commit 页面复制完整 SHA。
+$commit = Read-Host "Enter the reviewed 40-character commit SHA"
+if ($commit -notmatch '^[0-9a-f]{40}$') { throw "Enter the reviewed full SHA, not a branch or tag." }
+& $dsh plugin --profile web add "git+https://github.com/UnforgetMemory/um-dsh-websearch.git#$commit"
 ```
 
 如果 `dsh` 已在 PATH 中，也可以使用简写：
@@ -119,7 +122,7 @@ dsh plugin --profile web add <本仓库路径>
 
 安装即接管默认搜索；卸载本 bundle 后 `searchProvider` 覆盖随层移除，回到 base 的路由感知默认（DeepSeek 模型路由优先 `deepseek-official`，其他路由优先 `deepseek-search-api`）。部署如需固定其他后端，在 profile 的 `cordis.patch.yml` 显式写 `web` 行即可（后层覆盖前层，**同样要重述想保留的全部键，尤其 `fetchProvider: http`**）——模板见 [`cordis.patch.snippet.yml`](./cordis.patch.snippet.yml)。
 
-> ⚠️ 按 id 定向的 patch **整体替换**目标行的 `config`（不是深合并），所以自定义覆盖必须写全想保留的键。DSH 0.4.0-alpha.2 的 base `web` 行 `config` 只预写 `fetchProvider: http`（`dsh-base/cordis.patch.yml:526-529`；`searchProvider` 仍是 `WebRuntime.Config` 的 volatile 键、只是 base 未预填）；漏写 `fetchProvider` 会把它静默删掉，而 0.4 的 `web-deepseek-api` 还会注册 `deepseek-fetch-api` 抓取源，多抓取源并存且未指定时 `web_fetch` 就会报 `WEB_PROVIDER_AMBIGUOUS`。
+> ⚠️ 按 id 定向的 patch **整体替换**目标行的 `config`（不是深合并），所以自定义覆盖必须写全想保留的键。DSH 0.4.x 的 base `web` 行 `config` 只预写 `fetchProvider: http`（`searchProvider` 仍是 `WebRuntime.Config` 的 volatile 键、只是 base 未预填）；漏写 `fetchProvider` 会把它静默删掉，而 0.4 的 `web-deepseek-api` 还会注册 `deepseek-fetch-api` 抓取源，多抓取源并存且未指定时 `web_fetch` 就会报 `WEB_PROVIDER_AMBIGUOUS`。
 
 > ⚠️ **接管窗口**：出厂默认 `enabled: false`，接管之后、开启 `enabled` 之前搜索不可用 —— `web` 行已指向本插件，关闭状态下搜索返回 `WEB_PROVIDER_CONFIGURED_UNAVAILABLE`。安装后请立即在设置卡开启 `enabled`。
 
@@ -129,7 +132,7 @@ dsh plugin --profile web add <本仓库路径>
 
 desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（菜单栏「Manage dsh command」安装，或 `resources\runtime\cli\bin\dsh.cmd`）只放行 `plugin` 子命令，其余命令（如 `--dump-config`）对 desktop profile 一律拒绝。桌面端安装/更新即走上述同款 `dsh plugin --profile desktop add …`，或在应用的插件管理 UI 里操作；装完重启桌面应用生效。
 
-<small>注意 pnpm 11 默认的 24 小时 release-age 门会拦住刚发布的 `0.4.0-alpha.2`（以及同批 `cordis@4.2.2-alpha.4` 等预发布包）：源码安装解析最新预发布族时，`pnpm-workspace.yaml` 需要 `minimumReleaseAgeExclude` 白名单（本仓库同款列表，[ADR-0015](./.um.agents/constraints/ADR-0015-dsh-040-alpha2-ts7.md)，历史见 [ADR-0014](./.um.agents/constraints/ADR-0014-dsh-040-alpha1-adaptation.md)）。本地 checkout 通过 `link:` 挂载前请先 `pnpm install && pnpm build` 生成 `lib/` 构建产物。</small>
+<small>注意 pnpm 11 的 release-age 门会拦截未满 24 小时的新包；当前仓库没有临时例外，依赖进入窗口后即可直接安装。本地 checkout 通过 `link:` 挂载前请先运行 `pnpm install && pnpm build` 生成 `lib/` 构建产物。</small>
 
 <a id="config"></a>
 
@@ -164,8 +167,8 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 | `keys[].enabled` | 该密钥启停 |
 | `keys[].allowFreeToPaid` / `.allowPaidToFree` | 该密钥的双向跨档门控开关 |
 | `keysStrategy` | `ordered`（数组序）/ `random`（每次搜索洗牌） |
-| `numResults` | 默认结果数 1–20（Exa / DeepSeek 默认 5，Parallel 默认 10）；REST 请求构造器会对 Exa / Parallel 截断到 1–10 |
-| `params` | Exa `searchType`（`auto` / `neural` / `keyword`）；Parallel `mode`（`turbo` / `fast` / `basic` / `advanced`）；DeepSeek `model`（默认 `deepseek-v4-flash`）与 `maxUses`（默认 5） |
+| `numResults` | 默认结果数 1–20（Exa / DeepSeek 默认 5，Parallel 默认 10）；REST 请求构造器会对 Exa 截断到 1–10、Parallel 截断到 1–20 |
+| `params` | Exa `searchType`（`auto` / `neural` / `keyword`）；Parallel `mode`（`turbo` / `fast` / `basic` / `advanced`）；DeepSeek `model`（默认 `deepseek-v4-flash`）、`maxUses`（默认 5）、`maxTokens`（默认 4096）与 `apiVersion`（默认 `2023-06-01`） |
 
 > 🔒 自定义付费端点必须使用 HTTPS；匿名 MCP 可使用显式允许的公共 HTTP(S) 端点。字面量回环、私网、link-local、metadata、DNS 解析到私网和非 HTTP(S) 地址会在运行时拒绝，直接连接会固定到预检地址且禁止重定向。代理路径遵循 DSH 的出站代理策略，代理本身必须可信。
 
@@ -249,7 +252,7 @@ desktop profile 由 Electron 应用独占管理。桌面内置的 dsh 命令（�
 
 ## 🧪 测试
 
-### 🖥️ 主机测试（node:test）
+### 🖥️ 主机与分发测试（node:test）
 
 ```powershell
 pnpm test
@@ -259,6 +262,7 @@ pnpm test
 | --- | --- |
 | `tests/plugin.test.mjs` | 策略状态机、缓存、降级语义、并发扇出、DeepSeek 包装、`UM_WS_` 迁移、`apply` 挂载、瀑布作用域与真实 cordis 引擎校验集成 |
 | `tests/boundary.test.mjs` | 边界与契约：链式降级、clamp、端点安全、缓存逐出、state machine 细节、manifest 窗口、依赖族版本与 TypeScript-first 工具链契约 |
+| `tests/git-distribution.test.mjs` | `pnpm pack` 后在 peer 自动安装关闭的离线临时 profile 中安装并导入 Git 分发包 |
 | `tests/render.test.mjs` | 浏览器半边（`src/client.ts` 的构建产物 `lib/client.js`）在 React stub + 官方 primitives stub 上的渲染、path op、写前校验与保存竞态契约 |
 | `tests/version.test.mjs` | dev 版本链路 |
 
@@ -274,7 +278,7 @@ pnpm test:visual:update    # 刷新快照基线
 - 覆盖插件自有的组合与交互（挂载时机、暂存与保存的 path op、provider 排序、密钥写入与徽章、校验阻断）；官方组件自身的像素不在断言范围内
 - 更新快照基线前，改过 fixture 需先跑 `node tests/render-visual.mjs` 重新生成页面
 
-> 测试以 `lib/` 构建产物为被测对象（维护源码在 `src/`）。`pnpm test` 会先执行 `pnpm run build` 与 `pnpm run typecheck`，再运行 node:test；`pnpm test:visual` 不自动构建，需先运行 `pnpm build`。本文不固定用例数量，以当次 runner 输出为准。
+> 测试以 `lib/` 构建产物为被测对象（维护源码在 `src/`）。`pnpm test` 会执行构建、类型检查、Node 测试、Git 分发 pack/install 冒烟测试和 Chromium 视觉套件；`pnpm test:visual` 只用于单独重跑视觉门禁。本文不固定用例数量，以当次 runner 输出为准。
 
 <a id="development"></a>
 
@@ -291,6 +295,7 @@ pnpm exec prettier --check .
 pnpm test
 pnpm test:visual
 pnpm pack --dry-run --json
+pnpm run check:release-age
 pnpm audit --audit-level=high
 ```
 
@@ -370,14 +375,14 @@ pnpm dev:version:reset    # 还原为基版
 | 设置卡重排 | 表单分为「运行行为」与「数据源」两组，数据源行显示档位端点摘要；提示文字改用 `rem` 随系统文字缩放；校验横幅改为实时区域；详细配置弹窗仅在打开时挂载并自动聚焦内容 |
 | 无需重装即可生效的条件 | 若 profile 里没有 hoist 过官方包（0.7.1 起即如此），直接升级并重启即可；否则仍走「卸载 → 重装」 |
 
-### 0.4.0-alpha.1 → 0.4.0-alpha.2 与 TypeScript-first（ADR-0015）
+### 0.4.0-rc.1 → 0.4.0-rc.2 依赖族更新
 
 | 变更 | 影响 |
 | --- | --- |
-| 支持窗口迁至 0.4.0-alpha.2 族 | `engines.dsh` 与全部 `dsh-*` peer 改为 `>=0.4.0-alpha.2 <0.5.0-0`（`<0.5.0-0` 哨兵挡住 `0.5.0-*` 预发布、放行整个 `0.4.x`），cordis peer `>=4.2.2-alpha.4 <5`、schemastery peer `>=3.20.2-alpha.4 <4`；`0.4.0-alpha.1` 及更早宿主不在本窗口内，`0.3.x` 请继续使用插件 0.9.0 |
+| 支持窗口迁至 0.4.0-rc.2 族 | `engines.dsh` 与全部 `dsh-*` peer 改为 `>=0.4.0-rc.2 <0.5.0-0`，Cordis peer 为 `>=4.3.0 <5`、Schemastery peer 为 `>=3.21.0 <4`；公开 DSH 依赖族与构建工具链同步到 rc.2/4.3.0/3.21.0 |
 | TypeScript-first 源码与构建 | Host `src/index.ts`、Client `src/client.ts` 成为维护源码；TypeScript 7.1.2 负责 `pnpm typecheck`（`tsc -p tsconfig.json --noEmit`）与 `pnpm build`（`scripts/build.mjs` → `lib/index.js` / `lib/client.js`）。包入口 `main`/`exports`、单文件 `window.__ModuleLoader__.load` 卡片形态、`um-web-search` 设置命名空间与 `providers[]` 结构不变；修改源码后需重新 `pnpm build` |
-| 依赖基线全族对齐 | devDependencies、`pnpm-workspace.yaml` 的 `overrides` 与 `minimumReleaseAgeExclude` 全族迁至 `0.4.0-alpha.2` / `cordis@4.2.2-alpha.4` / `schemastery@3.20.2-alpha.4`，官方包仍为 peer/dev-only |
-| base `web` 行与补丁语义不变 | 0.4.0-alpha.2 的 base `web` 行仍只写 `fetchProvider: http`（`dsh-base/cordis.patch.yml:526-529`）；本插件补丁继续写 `searchProvider: um-web-search` + `fetchProvider: http`，安装即接管行为不变 |
+| 依赖基线全族对齐 | devDependencies、workspace overrides、锁文件与 Git 分发闭包同步到 DSH `0.4.0-rc.2` / Cordis `4.3.0` / Schemastery `3.21.0`；peer 继续保留兼容契约 |
+| base `web` 行与补丁语义不变 | 0.4.0-rc.2 的 base `web` 行仍只写 `fetchProvider: http`；本插件补丁继续写 `searchProvider: um-web-search` + `fetchProvider: http`，安装即接管行为不变 |
 | 升级方式 | 从 peer/dev-only 闭包升级无需卸载重装：更新代码/依赖后 `pnpm install && pnpm build`，重新组合 profile 或重启桌面端即可；设置命名空间与配置结构不变，原配置保留 |
 
 ### 0.3.x → 0.4.0 桌面版适配（ADR-0014）
