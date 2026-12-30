@@ -19,6 +19,7 @@
 //     remote.$on, effect), logging everything into window.__testLog.
 //
 // Run: node tests/render-visual.mjs  → prints the fixture path.
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,7 @@ mkdirSync(FIXTURES, { recursive: true });
 // The plugin source is inlined at GENERATION time, so the fixture always runs
 // the file that is on disk right now.
 const source = readFileSync(join(__dirname, "..", "lib", "client.js"), "utf8");
+const sourceHash = createHash("sha256").update(source).digest("hex");
 
 // Fixture data. Kept in the generator so the spec asserts against one source.
 const snapshot = {
@@ -755,6 +757,7 @@ var ctx = {
 };
 
 window.__testLog = {
+  sourceHash: "${sourceHash}",
   renders: 0,
   scopeCalls: scopeCalls,
   credSetCalls: credSetCalls,

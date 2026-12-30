@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -21,6 +22,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(__dirname, "visual", "fixtures", "card.html");
 if (!existsSync(FIXTURE)) throw new Error(`missing fixture ${FIXTURE}; run: node tests/render-visual.mjs`);
 const PAGE = pathToFileURL(FIXTURE).href;
+const CLIENT_BUNDLE = join(__dirname, "..", "lib", "client.js");
+const CLIENT_HASH = createHash("sha256").update(readFileSync(CLIENT_BUNDLE)).digest("hex");
 
 const EXA_KEY = "UM_WS_EXA_API_KEY";
 const EXA_KEY_2 = "UM_WS_EXA_API_KEY_1";
@@ -34,6 +37,7 @@ async function open(page, { served = true } = {}) {
 	}, served);
 	await page.goto(PAGE);
 	await page.waitForFunction(() => window.__testLog && window.__testLog.ready === true);
+	await expect.poll(() => page.evaluate(() => window.__testLog.sourceHash)).toBe(CLIENT_HASH);
 }
 
 /** The card's own state object, read through the injected snapshot hook. */
@@ -291,7 +295,6 @@ test("describe drives the configured badge and credentials/reference-updated ref
 	// A reference this card does not watch is ignored rather than re-read.
 	const before = await page.evaluate(() => window.__testLog.describeCalls.length);
 	await page.evaluate(() => window.__testLog.emit("credentials/reference-updated", "UM_WS_SOMEONE_ELSE_KEY"));
-	await page.waitForTimeout(200);
 	expect(await page.evaluate(() => window.__testLog.describeCalls.length)).toBe(before);
 });
 
@@ -356,21 +359,51 @@ test("numeric controls announce invalid ranges and save corrected values as numb
 	await expect(page.getByText("并发数必须是 1–8 的整数。")).toBeVisible();
 	await expect(saveButton(page)).toBeDisabled();
 	expect(await scopeCalls(page)).toEqual([]);
-	await concurrency.fill("8");
-	await expect(concurrency).toHaveAttribute("aria-invalid", "false");
+	const correctedConcurrency = page.getByRole("spinbutton", { name: "并发数" });
+	await correctedConcurrency.fill("8");
+	await expect.poll(async () => (await state(page)).concurrency.text).toBe("8");
+	await expect(correctedConcurrency).toHaveValue("8");
+	await expect(correctedConcurrency).toHaveAttribute("aria-invalid", "false");
 	await saveButton(page).click();
 	await expect
 		.poll(async () => (await scopeCalls(page))[0]?.ops)
 		.toEqual([{ op: "set", path: ["concurrency"], value: 8 }]);
 });
 
-test("an incomplete number is not mistaken for an empty override", async ({ page }) => {
+test("Chromium marks an incomplete exponent as native number badInput", async ({ page }) => {
+	await open(page);
+	await page.evaluate(() => {
+		const input = document.createElement("input");
+		input.id = "native-number-probe";
+		input.type = "number";
+		input.min = "1";
+		input.max = "8";
+		input.step = "1";
+		document.body.append(input);
+		input.focus();
+	});
+	const probe = page.locator("#native-number-probe");
+	await probe.pressSequentially("2e");
+	await expect
+		.poll(() => probe.evaluate((input) => ({ value: input.value, badInput: input.validity.badInput })))
+		.toEqual({
+			value: "",
+			badInput: true,
+		});
+});
+
+test("an incomplete-number draft blocks a settings override", async ({ page }) => {
 	await open(page);
 	const concurrency = page.getByRole("spinbutton", { name: "并发数" });
 	await concurrency.fill("");
 	await expect.poll(async () => (await state(page)).concurrency.text).toBe("");
 	await expect(saveButton(page)).toBeEnabled();
-	await concurrency.press("-");
+	await page.evaluate(() => {
+		const input = document.querySelector("#um-ws-concurrency");
+		Object.defineProperty(input, "validity", { configurable: true, value: { badInput: true } });
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	await expect.poll(async () => (await state(page)).concurrency.text).not.toBe("");
 	await expect(page.locator(".dsh-settings-form")).toHaveAttribute("data-invalid", "true");
 	await expect(saveButton(page)).toBeDisabled();
 	expect(await scopeCalls(page)).toEqual([]);

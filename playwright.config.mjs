@@ -5,7 +5,7 @@ export default defineConfig({
 	testDir: "./tests",
 	testMatch: ["**/*.spec.mjs"],
 	fullyParallel: true,
-	forbidOnly: false,
+	forbidOnly: true,
 	retries: 0,
 	workers: 1,
 	reporter: [["list"], ["html", { open: "never", outputFolder: "test-results/html" }]],
