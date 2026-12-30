@@ -491,7 +491,15 @@ function makeScope(initial, control) {
 			mutations.push({ ops: structuredClone(ops), expectedRevision });
 			if (control.reject) return false;
 			if (control.delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, control.delayMs));
-			snapshot = { ...snapshot, value: applyOps(snapshot.value, ops) };
+			const user = applyOps(snapshot.user, ops);
+			const value = applyOps(snapshot.value, ops);
+			for (const {
+				op,
+				path: [field],
+			} of ops) {
+				if (op === "unset" && Object.hasOwn(snapshot.base, field)) value[field] = snapshot.base[field];
+			}
+			snapshot = { ...snapshot, user, value };
 			notify();
 			return true;
 		},
@@ -740,6 +748,9 @@ function renderCard(harness, options = {}) {
 }
 const propsOf = (view, name, match = () => true) => (view.components[name] ?? []).find(match);
 const allProps = (view, name, match = () => true) => (view.components[name] ?? []).filter(match);
+const fieldById = (view, id) => view.nodes.find((node) => node.props.id === id).props;
+const enterNumber = (view, id, value, badInput = false) =>
+	fieldById(view, id).onInput({ currentTarget: { value, validity: { badInput } } });
 const saveButton = (view) =>
 	view.nodes.find((node) => node.type === "button" && node.props.className === "settingsForm-save");
 
@@ -957,11 +968,14 @@ test("save: cache rides one object op and enabled one boolean op", async () => {
 	);
 });
 
-test("save: an out-of-range cache TTL clamps back to the default instead of writing garbage", async () => {
+test("save: an out-of-range cache TTL blocks all writes without replacing the draft", async () => {
 	const h = makeHarness();
-	h.face().edit("cache", JSON.stringify({ enabled: true, ttlSeconds: "99999" }));
+	h.face().edit("concurrency", "3");
+	enterNumber(renderCard(h), "um-ws-cache-ttl", "99999");
 	await saveAndFlush(h, h.face());
-	assert.deepEqual(h.mutations[0].ops[0].value, { enabled: true, ttlSeconds: 60 });
+	assert.deepEqual(h.mutations, []);
+	assert.equal(h.state().cache.ttlSeconds, "99999");
+	assert.match(renderCard(h).plain, /Cache TTL must be a whole number from 1 to 86400/u);
 });
 
 test("save: an emptied numeric draft clears the field with an unset op", async () => {
@@ -970,6 +984,20 @@ test("save: an emptied numeric draft clears the field with an unset op", async (
 	face.edit("concurrency", "");
 	await saveAndFlush(h, face);
 	assert.deepEqual(h.mutations[0].ops, [{ op: "unset", path: ["concurrency"] }]);
+});
+
+test("save: blank cache TTL and provider result count use their defaults", async () => {
+	const cache = makeHarness();
+	cache.face().edit("cache", JSON.stringify({ enabled: false, ttlSeconds: "" }));
+	await saveAndFlush(cache, cache.face());
+	assert.deepEqual(cache.mutations[0].ops, [{ op: "set", path: ["cache"], value: { enabled: false, ttlSeconds: 60 } }]);
+	const providers = makeHarness();
+	const next = providers
+		.state()
+		.providers.map((provider, index) => (index === 0 ? { ...provider, numResults: "" } : provider));
+	providers.face().edit("providers", JSON.stringify(next));
+	await saveAndFlush(providers, providers.face());
+	assert.equal(providers.mutations[0].ops[0].value[0].numResults, 5);
 });
 
 test("save: a refused mutation surfaces as state.failed and keeps every draft", async () => {
@@ -1135,7 +1163,7 @@ test("providers: tier, key strategy, and result-count edits stage and coerce on 
 	);
 	strategy.onChange("random");
 	propsOf(renderCard(h, { seeds }), "SegmentedControl", (props) => props.id === "um-ws-primary-tier").onChange("free");
-	propsOf(renderCard(h, { seeds }), "SettingsValueField", (props) => props.id === "um-ws-num-results-exa").onEdit("15");
+	enterNumber(renderCard(h, { seeds }), "um-ws-num-results-exa", "15");
 	assert.equal(h.state().providers[0].numResults, "15", "a half-typed draft echoes verbatim");
 	await saveAndFlush(h, h.face());
 	const [exa] = h.mutations[0].ops[0].value;
@@ -1247,7 +1275,7 @@ test("validation: edits are disabled while an asynchronous save is in flight", a
 	await flush();
 	const view = renderCard(h);
 	assert.equal(propsOf(view, "Switch", (props) => props.label === "Enable web search").disabled, true);
-	assert.equal(propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-default-provider").disabled, true);
+	assert.equal(fieldById(view, "um-ws-default-provider").disabled, true);
 	await save;
 });
 
@@ -1524,14 +1552,23 @@ test("validation: an unparseable numeric draft marks the form invalid and blocks
 	const h = makeHarness();
 	const seeds = [];
 	let view = renderCard(h, { seeds });
-	propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-concurrency").onEdit("many");
+	enterNumber(view, "um-ws-concurrency", "", true);
 	view = renderCard(h, { seeds });
 	assert.equal(h.state().invalid, true);
 	assert.equal(h.state().dirty, true, "an unparseable draft is still an edit, so it is never silently dropped");
-	assert.match(view.plain, /Enter a number, or leave blank to use the default\./u, "the field shows its invalid label");
+	assert.equal(fieldById(view, "um-ws-concurrency")["aria-invalid"], false);
+	fieldById(view, "um-ws-concurrency").onBlur();
+	view = renderCard(h, { seeds });
+	assert.equal(fieldById(view, "um-ws-concurrency")["aria-invalid"], true);
+	assert.match(view.plain, /Concurrency must be a whole number from 1 to 8\./u);
 	assert.equal(saveButton(view).props.disabled, true, "the form refuses to save while a draft is unparseable");
 	await saveAndFlush(h, h.face());
 	assert.deepEqual(h.mutations, [], "and nothing crosses the wire");
+	enterNumber(view, "um-ws-concurrency", "");
+	view = renderCard(h, { seeds });
+	assert.equal(fieldById(view, "um-ws-concurrency")["aria-invalid"], false);
+	await saveAndFlush(h, h.face());
+	assert.deepEqual(h.mutations[0].ops, [{ op: "unset", path: ["concurrency"] }]);
 });
 
 test("validation: a hand-corrupted providers draft is refused, never coerced or crashed", async () => {
@@ -1560,7 +1597,7 @@ test("validation: a read-only deployment disables every control and refuses the 
 	let view = renderCard(h, { seeds });
 	assert.match(view.plain, /This deployment stores settings read-only\./u);
 	assert.equal(propsOf(view, "Switch", (props) => props.label === "Enable web search").disabled, true);
-	assert.equal(propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-default-provider").disabled, true);
+	assert.equal(fieldById(view, "um-ws-default-provider").disabled, true);
 	const { view: details } = openProvider(h);
 	assert.equal(propsOf(details, "Button", (props) => props.children === h.t("addKey")).disabled, true);
 	h.face().edit("enabled", "true");
@@ -1569,15 +1606,94 @@ test("validation: a read-only deployment disables every control and refuses the 
 });
 
 test("validation: the reset control clears a stored override through an unset op", async () => {
-	const h = makeHarness({ snapshot: makeSnapshot({ defaultProvider: "exa", user: { defaultProvider: "exa" } }) });
+	const h = makeHarness({
+		snapshot: makeSnapshot({
+			defaultProvider: "parallel",
+			base: { defaultProvider: "exa" },
+			user: { defaultProvider: "parallel" },
+		}),
+	});
 	const seeds = [];
 	const view = renderCard(h, { seeds });
-	const field = propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-default-provider");
-	assert.equal(field.overridden, true, "the user layer carries this field");
-	assert.equal(propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-concurrency").overridden, false);
-	field.onReset();
+	assert.equal(fieldById(view, "um-ws-default-provider").value, "parallel");
+	propsOf(view, "Button", (props) => props.children === "Reset to default").onClick();
 	await saveAndFlush(h, h.face());
 	assert.deepEqual(h.mutations[0].ops, [{ op: "unset", path: ["defaultProvider"] }]);
+	assert.equal(h.state().defaultProvider.text, "exa");
+});
+
+test("render: default provider lists configured names and can pin or inherit the same provider", async () => {
+	const h = makeHarness({ snapshot: makeSnapshot({ base: { defaultProvider: "exa" } }) });
+	const view = renderCard(h);
+	const select = view.nodes.find((node) => node.type === "select" && node.props.id === "um-ws-default-provider");
+	assert.equal(select.props.value, "");
+	assert.deepEqual(
+		view.nodes.filter((node) => node.type === "option").map(({ props }) => [props.value, props.children]),
+		[
+			["", "Use composition default (Exa)"],
+			["exa", "Exa"],
+			["parallel", "Parallel (off)"],
+			["deepseek", "DeepSeek Official (off)"],
+		],
+	);
+	select.props.onChange({ currentTarget: { value: "exa" } });
+	await saveAndFlush(h, h.face());
+	assert.deepEqual(h.mutations[0].ops, [{ op: "set", path: ["defaultProvider"], value: "exa" }]);
+	const saved = fieldById(renderCard(h), "um-ws-default-provider");
+	saved.onChange({ currentTarget: { value: "" } });
+	await saveAndFlush(h, h.face());
+	assert.deepEqual(h.mutations[1].ops, [{ op: "unset", path: ["defaultProvider"] }]);
+});
+
+test("render: all bounded number fields expose native integer constraints and labels", () => {
+	const { view } = openProvider(makeHarness());
+	for (const [id, min, max] of [
+		["um-ws-concurrency", 1, 8],
+		["um-ws-source-timeout", 10, 3600],
+		["um-ws-cache-ttl", 1, 86400],
+		["um-ws-num-results-exa", 1, 20],
+	]) {
+		const field = fieldById(view, id);
+		assert.deepEqual([field.type, field.min, field.max, field.step], ["number", min, max, 1]);
+		assert.ok(view.nodes.some((node) => node.type === "label" && node.props.htmlFor === id));
+	}
+});
+
+test("render: a custom default provider survives list changes and a missing override stays visible", async () => {
+	const h = makeHarness({
+		snapshot: makeSnapshot({
+			defaultProvider: "acme",
+			base: { defaultProvider: "acme" },
+			user: { defaultProvider: "acme" },
+			providers: [exaProvider({ id: "acme", name: "Acme Search" })],
+		}),
+	});
+	const providerSelect = (view) =>
+		view.nodes.find((node) => node.type === "select" && node.props.id === "um-ws-default-provider");
+	const view = renderCard(h);
+	assert.equal(providerSelect(view).props.value, "acme");
+	assert.ok(
+		view.nodes.some(
+			(node) => node.type === "option" && node.props.value === "acme" && node.props.children === "Acme Search",
+		),
+	);
+	h.face().edit("providers", JSON.stringify([exaProvider({ id: "beta", name: "Beta Search" })]));
+	const next = renderCard(h);
+	assert.equal(providerSelect(next).props.value, "acme");
+	assert.ok(
+		next.nodes.some(
+			(node) =>
+				node.type === "option" &&
+				node.props.value === "acme" &&
+				node.props.disabled === true &&
+				node.props.children === "acme (not configured)",
+		),
+		"the stale override remains visible instead of silently changing the selection",
+	);
+	assert.ok(next.nodes.some((node) => node.type === "option" && node.props.children === "Beta Search"));
+	await saveAndFlush(h, h.face());
+	assert.deepEqual(h.mutations, []);
+	assert.match(renderCard(h).plain, /Default provider "acme" does not name a configured provider/u);
 });
 
 test("validation: a doomed candidate is refused before the wire with a specific message", async () => {
@@ -1705,6 +1821,7 @@ test("validation: fractional cache and provider result drafts are refused", asyn
 	await saveAndFlush(providers, providers.face());
 	assert.deepEqual(providers.mutations, []);
 	assert.equal(providers.state().failed, true);
+	assert.match(renderCard(providers).plain, /Default result count must be a whole number from 1 to 20 \(Exa\)\./u);
 });
 
 test("validation: an inert null entry in the committed list does not block unrelated saves", async () => {
@@ -1743,7 +1860,7 @@ test("render: the summary view is the row one-liner and the page view is the for
 	assert.equal(renderCard(on, { view: "summary" }).tree, "Web search: Exa → Parallel · concurrency 2");
 	const form = propsOf(renderCard(on), "SettingsForm");
 	assert.equal(form.state.available, true);
-	assert.equal(propsOf(renderCard(on), "SettingsValueField", (props) => props.id === "um-ws-concurrency").text, "2");
+	assert.equal(fieldById(renderCard(on), "um-ws-concurrency").value, "2");
 });
 
 test("render: the page view hands SettingsForm its labels, its state, and the save/discard actions", async () => {
@@ -1808,16 +1925,16 @@ test("render: the cache TTL stays editable while the cache is off (ADR-0009 revi
 	// the operator would have to switch the cache on, edit, and switch it back.
 	const h = makeHarness({ snapshot: makeSnapshot({ cache: { enabled: false, ttlSeconds: 300 } }) });
 	const view = renderCard(h);
-	const ttl = propsOf(view, "SettingsValueField", (props) => props.id === "um-ws-cache-ttl");
+	const ttl = fieldById(view, "um-ws-cache-ttl");
 	assert.ok(ttl !== undefined, "the TTL control renders");
 	assert.equal(ttl.disabled, false, "a reachable deployment still lets the operator edit the TTL");
-	assert.equal(ttl.text, "300", "the stored non-default TTL is shown, not hidden");
+	assert.equal(ttl.value, "300", "the stored non-default TTL is shown, not hidden");
 
 	// A read-only deployment still locks it.
 	const locked = renderCard(
 		makeHarness({ snapshot: makeSnapshot({ writable: false, cache: { enabled: false, ttlSeconds: 300 } }) }),
 	);
-	const lockedTtl = propsOf(locked, "SettingsValueField", (props) => props.id === "um-ws-cache-ttl");
+	const lockedTtl = fieldById(locked, "um-ws-cache-ttl");
 	assert.equal(lockedTtl.disabled, true, "read-only still disables the control");
 });
 

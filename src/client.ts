@@ -53,17 +53,18 @@ window.__ModuleLoader__.load({
 		/** Defaults the Host schema resolves these fields to. */
 		const DEFAULT_NUM_RESULTS = 5;
 		const DEFAULT_CACHE_TTL_SECONDS = 60;
-		/**
-		 * Bounds the Host schema enforces on two numeric scalars. Mirrored here
-		 * because the primitives' number spec only checks "is this a finite
-		 * number": every range and integrality rule has to be restated by the
-		 * caller, and a draft that skips it is refused by the Host with a message
-		 * that names neither the field nor its legal range.
-		 */
-		const MIN_SOURCE_TIMEOUT_SECONDS = 10;
-		const MAX_SOURCE_TIMEOUT_SECONDS = 3600;
-		const MIN_CACHE_TTL_SECONDS = 1;
-		const MAX_CACHE_TTL_SECONDS = 86400;
+		const DEFAULT_PROVIDER_ID = "exa";
+		/** Mirror the Host schema in both the controls and the draft validators. */
+		const INTEGER = {
+			concurrency: { min: 1, max: 8, error: "invalidConcurrency" },
+			sourceTimeoutSeconds: { min: 10, max: 3600, error: "invalidSourceTimeout" },
+			cacheTtlSeconds: { min: 1, max: 86400, error: "invalidTtl" },
+			numResults: { min: 1, max: 20, error: "invalidNumResults" },
+		} as const;
+		type IntegerRule = (typeof INTEGER)[keyof typeof INTEGER];
+		// A browser may report value="" for incomplete numeric input (e.g. 2e).
+		// Keep it distinct from deliberately clearing the field.
+		const BAD_NUMBER_DRAFT = "?";
 		/** Credential-reference grammar the credentials domain accepts. */
 		const KEY_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 		/**
@@ -93,7 +94,7 @@ window.__ModuleLoader__.load({
 		 * ranges over them when the list is empty — the client-side mirror of the
 		 * Host validator's builtin fallback.
 		 */
-		const BUILTIN_PROVIDER_IDS = Object.freeze(["exa", "parallel", "deepseek"]);
+		const BUILTIN_PROVIDER_NAMES = Object.freeze({ exa: "Exa", parallel: "Parallel", deepseek: "DeepSeek Official" });
 		//#endregion
 		//#region lib/types/client/layout.js
 		/**
@@ -137,6 +138,22 @@ window.__ModuleLoader__.load({
 		};
 		/** Live-region styling for the pre-write validation banner. */
 		const ALERT = { display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" };
+		const FIELD = { ...STACK, gap: 6, paddingBlock: 12 };
+		const FIELD_LABEL = { ...GROW, fontSize: "0.8125rem", fontWeight: 500 };
+		const FIELD_INPUT = {
+			boxSizing: "border-box",
+			minWidth: 0,
+			width: "100%",
+			minHeight: "2.125rem",
+			paddingInline: 12,
+			border: "0.5px solid var(--dsw-alias-border-l4)",
+			borderRadius: "var(--dsw-radius-md)",
+			background: "var(--dsw-alias-bg-layer-3)",
+			color: "var(--dsw-alias-label-primary)",
+			font: "inherit",
+			fontSize: "0.8125rem",
+		};
+		const FIELD_ERROR = { ...HINT, color: "var(--dsw-alias-state-error-primary)" };
 		//#endregion
 		//#region lib/types/client/locales.js
 		/**
@@ -147,6 +164,7 @@ window.__ModuleLoader__.load({
 		const COPY = {
 			title: ["UM web search", "UM 网页搜索"],
 			summaryAllOff: ["Web search: every provider is off.", "网页搜索：所有数据源均已停用。"],
+			summaryBuiltins: ["Web search: using built-in providers.", "网页搜索：使用内置数据源。"],
 			summaryOrder: ["Web search: {order} · concurrency {n}", "网页搜索：{order} · 并发 {n}"],
 			enabled: ["Enable web search", "启用网页搜索"],
 			enabledHint: [
@@ -165,9 +183,14 @@ window.__ModuleLoader__.load({
 			],
 			defaultProvider: ["Default provider", "默认数据源"],
 			defaultProviderHint: [
-				"Provider id served first. Leave blank to use the composition default.",
-				"优先服务的数据源 id；留空则使用组合层默认值。",
+				"Choose the provider to try first. Use the composition default to clear your override.",
+				"选择优先使用的数据源。选择「使用组合层默认值」可清除你的覆盖。",
 			],
+			defaultProviderInherited: ["Use composition default", "使用组合层默认值"],
+			defaultProviderInheritedNamed: ["Use composition default ({name})", "使用组合层默认值（{name}）"],
+			builtinProvidersHint: ["An empty list uses the built-in providers.", "数据源列表为空时，使用内置数据源。"],
+			defaultProviderOff: ["{name} (off)", "{name}（已停用）"],
+			defaultProviderMissing: ["{id} (not configured)", "{id}（未配置）"],
 			concurrency: ["Concurrency", "并发数"],
 			concurrencyHint: [
 				"1 = sequential fallback chain; above 1 uses a bounded fan-out across every enabled source (1–8 workers).",
@@ -275,6 +298,10 @@ window.__ModuleLoader__.load({
 				"凭据没有被接受，因此其他设置未保存。请检查密钥后重试。",
 			],
 			invalidEnabled: ["Enter true or false.", "请填写 true 或 false。"],
+			invalidProviderNumResults: [
+				"Default result count must be a whole number from 1 to 20 ({name}).",
+				"默认结果数必须是 1–20 的整数（{name}）。",
+			],
 			invalidNumResults: [
 				"Default result count must be a whole number from 1 to 20.",
 				"默认结果数必须是 1–20 的整数。",
@@ -340,14 +367,25 @@ window.__ModuleLoader__.load({
 			const parsed = tryParse(text);
 			return parsed === undefined ? fallback : parsed;
 		}
-		/** Round a draft into a whole number the Host schema accepts. */
-		function clampInt(raw: ClientAny, min: ClientAny, max: ClientAny, fallback: ClientAny) {
-			const value = Math.round(Number(raw));
-			return Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+		function emptyIntegerDraft(raw: unknown) {
+			return raw === undefined || (typeof raw === "string" && raw.trim() === "");
 		}
-		function wholeNumber(raw: ClientAny) {
-			const value = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
-			return Number.isInteger(value);
+		function readInteger(raw: unknown, rule: IntegerRule) {
+			const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+			return Number.isInteger(value) && value >= rule.min && value <= rule.max ? value : undefined;
+		}
+		function invalidIntegerDraft(raw: unknown, rule: IntegerRule) {
+			return !emptyIntegerDraft(raw) && readInteger(raw, rule) === undefined;
+		}
+		function integerField(field: string, rule: IntegerRule) {
+			return {
+				...P.settingsNumberField(field),
+				parse(text: string) {
+					if (emptyIntegerDraft(text)) return { kind: "clear" };
+					const value = readInteger(text, rule);
+					return value === undefined ? undefined : { kind: "set", value };
+				},
+			};
 		}
 		/** Keep client-side credential lookups aligned with the Host's trim contract. */
 		function normalizeCredentialRef(value: ClientAny) {
@@ -546,20 +584,20 @@ window.__ModuleLoader__.load({
 				id: provider.id.trim(),
 				paid: { ...provider.paid, baseURL: provider.paid.baseURL.trim() },
 				free: { ...provider.free, baseURL: provider.free.baseURL.trim() },
-				numResults: clampInt(provider.numResults, 1, 20, DEFAULT_NUM_RESULTS),
+				numResults: readInteger(provider.numResults, INTEGER.numResults) ?? DEFAULT_NUM_RESULTS,
 			}));
 		}
 		/** Coerce the staged cache draft into the object one `cache` path op stores. */
 		function serializeCache(cache: ClientAny) {
 			return {
 				enabled: cache?.enabled === true,
-				ttlSeconds: clampInt(cache?.ttlSeconds, 1, 86400, DEFAULT_CACHE_TTL_SECONDS),
+				ttlSeconds: readInteger(cache?.ttlSeconds, INTEGER.cacheTtlSeconds) ?? DEFAULT_CACHE_TTL_SECONDS,
 			};
 		}
 		/**
 		 * The client-side mirror of the Host's cross-field invariants (lib/index.js
 		 * `validateConfig`, enforced by the pre-persist `internal/config`
-		 * waterfall) plus the range the concurrency schema would reject: evaluated
+		 * waterfall) plus the number constraints the schema would reject: evaluated
 		 * BEFORE anything is sent, so a doomed save is refused here with a copy
 		 * key instead of failing halfway at the Host with a raw schemastery
 		 * message — and leaving the section scalars of the same save already
@@ -572,7 +610,7 @@ window.__ModuleLoader__.load({
 			const providers = Array.isArray(raw) && raw.length > 0 ? raw : [];
 			// An emptied list serves the builtin trio at runtime, so membership
 			// falls back to the builtin ids exactly like the Host validator.
-			const ids = new Set(providers.length > 0 ? [] : BUILTIN_PROVIDER_IDS);
+			const ids = new Set(providers.length > 0 ? [] : Object.keys(BUILTIN_PROVIDER_NAMES));
 			for (let index = 0; index < providers.length; index++) {
 				const provider = providers[index];
 				// Mirror the Host validator: null/non-object entries are inert and
@@ -580,6 +618,8 @@ window.__ModuleLoader__.load({
 				if (provider == null || typeof provider !== "object") continue;
 				const id = String(provider.id ?? "").trim();
 				if (id === "") return { key: "invalidProviderId", params: { n: index + 1 } };
+				if (invalidIntegerDraft(provider.numResults, INTEGER.numResults))
+					return { key: "invalidProviderNumResults", params: { name: displayName(provider) } };
 				const invalidParam = Object.keys(provider.paramsInvalid ?? {}).find(
 					(name: ClientAny) => provider.paramsInvalid[name] === true,
 				);
@@ -595,24 +635,11 @@ window.__ModuleLoader__.load({
 					refs.add(ref);
 				}
 			}
-			const concurrency = candidate?.concurrency;
-			if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8))
-				return { key: "invalidConcurrency" };
-			// The number spec only asks "is this a finite number", so bounds and
-			// integrality have to be repeated here: without them an out-of-range
-			// draft crosses the wire and comes back as the generic saveFailed,
-			// which names neither the field nor its legal range.
-			const sourceTimeout = candidate?.sourceTimeoutSeconds;
-			if (
-				sourceTimeout !== undefined &&
-				(!Number.isInteger(sourceTimeout) ||
-					sourceTimeout < MIN_SOURCE_TIMEOUT_SECONDS ||
-					sourceTimeout > MAX_SOURCE_TIMEOUT_SECONDS)
-			)
-				return { key: "invalidSourceTimeout" };
-			const ttl = candidate?.cache?.ttlSeconds;
-			if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < MIN_CACHE_TTL_SECONDS || ttl > MAX_CACHE_TTL_SECONDS))
-				return { key: "invalidTtl" };
+			for (const field of ["concurrency", "sourceTimeoutSeconds"] as const) {
+				if (invalidIntegerDraft(candidate?.[field], INTEGER[field])) return { key: INTEGER[field].error };
+			}
+			if (invalidIntegerDraft(candidate?.cache?.ttlSeconds, INTEGER.cacheTtlSeconds))
+				return { key: INTEGER.cacheTtlSeconds.error };
 			const defaultProvider = String(candidate?.defaultProvider ?? "").trim();
 			if (defaultProvider !== "" && !ids.has(defaultProvider))
 				return { key: "invalidDefaultProvider", params: { id: defaultProvider } };
@@ -676,11 +703,26 @@ window.__ModuleLoader__.load({
 				this.scope = scope;
 				this.ctx = ctx;
 				this.form = new P.SettingsFormModel(
-					scope,
+					{
+						// The dropdown edits the override, not the resolved value. This lets
+						// selecting an inherited provider by name explicitly pin the same id.
+						getSnapshot: () => {
+							const snapshot = scope.getSnapshot();
+							return {
+								...snapshot,
+								value: Object.hasOwn(snapshot.user ?? {}, F.defaultProvider)
+									? snapshot.value
+									: { ...snapshot.value, defaultProvider: "" },
+								base: { ...snapshot.base, defaultProvider: "" },
+							};
+						},
+						subscribe: scope.subscribe.bind(scope),
+						mutate: scope.mutate.bind(scope),
+					},
 					[
 						P.settingsTextField(F.defaultProvider),
-						P.settingsNumberField(F.concurrency),
-						P.settingsNumberField(F.sourceTimeoutSeconds),
+						integerField(F.concurrency, INTEGER.concurrency),
+						integerField(F.sourceTimeoutSeconds, INTEGER.sourceTimeoutSeconds),
 					],
 					[
 						{ field: F.enabled, write: (text: ClientAny) => this.writeSection(F.enabled, text.trim() === "true") },
@@ -700,13 +742,20 @@ window.__ModuleLoader__.load({
 			 * user is about to save rather than only what the Host already holds.
 			 */
 			projection() {
-				const committed = this.scope.getSnapshot().value;
+				const { value: committed, base, user } = this.scope.getSnapshot();
+				const defaultProvider = this.form.field(F.defaultProvider);
+				const inheritedProvider = Object.hasOwn(user ?? {}, F.defaultProvider)
+					? (base?.defaultProvider ?? DEFAULT_PROVIDER_ID)
+					: (committed?.defaultProvider ?? DEFAULT_PROVIDER_ID);
 				const providers = cloneProviders(this.effectiveProviders());
 				this.watch(keyRefsOf(providers));
 				return {
 					...this.form.shell(),
 					enabled: readStaged(this.form.field(F.enabled).text, committed?.enabled) === true,
-					defaultProvider: this.form.field(F.defaultProvider),
+					defaultProvider: {
+						...defaultProvider,
+						text: defaultProvider.overridden ? defaultProvider.text : String(inheritedProvider),
+					},
 					concurrency: this.form.field(F.concurrency),
 					sourceTimeoutSeconds: this.form.field(F.sourceTimeoutSeconds),
 					cache: readStaged(this.form.field(F.cache).text, committed?.cache) ?? {
@@ -739,7 +788,10 @@ window.__ModuleLoader__.load({
 						this.validation = undefined;
 						return actions.edit(...args);
 					},
-					resetField: actions.resetField,
+					resetField: (field: string) => {
+						this.validation = undefined;
+						return actions.resetField(field);
+					},
 					save: () => this.saveGuarded(actions),
 					discard: () => {
 						this.validation = undefined;
@@ -749,17 +801,22 @@ window.__ModuleLoader__.load({
 			}
 			/**
 			 * The section document this save would produce: the committed value with
-			 * every planned op applied, then the staged write-only values coerced the
-			 * way their write handlers coerce them. Returns undefined when a staged
-			 * structured draft is corrupt JSON — the save is refused as a whole (see
-			 * `saveGuarded`), never partially.
+			 * every planned op applied but structured numbers still uncoerced. An
+			 * invalid draft must be rejected before serialization can apply defaults.
 			 */
 			candidateSection() {
-				const candidate = { ...this.scope.getSnapshot().value };
+				const snapshot = this.scope.getSnapshot();
+				const candidate = { ...snapshot.value };
 				for (const item of this.form.plan()) {
-					if (item.op === undefined) continue;
-					if (item.op.op === "unset") delete candidate[item.op.path[0]];
-					else candidate[item.op.path[0]] = item.op.value;
+					if (item.op === undefined) {
+						if (item.run === undefined) candidate[item.field] = this.form.field(item.field).text;
+						continue;
+					}
+					const field = item.op.path[0];
+					if (item.op.op === "set") candidate[field] = item.op.value;
+					else if (field === F.defaultProvider)
+						candidate[field] = snapshot.base?.defaultProvider ?? DEFAULT_PROVIDER_ID;
+					else delete candidate[field];
 				}
 				const keysText = this.form.field(F.keys).text;
 				if (keysText.trim() !== "" && tryParse(keysText) === undefined) return undefined;
@@ -767,37 +824,13 @@ window.__ModuleLoader__.load({
 				if (providersText.trim() !== "") {
 					const parsed = tryParse(providersText);
 					if (parsed === undefined) return undefined;
-					if (Array.isArray(parsed)) {
-						for (const provider of parsed) {
-							if (provider == null || typeof provider !== "object") continue;
-							if (
-								provider.numResults !== undefined &&
-								String(provider.numResults).trim() !== "" &&
-								!wholeNumber(provider.numResults)
-							)
-								return undefined;
-							const invalidParam = Object.keys(provider.paramsInvalid ?? {}).find(
-								(name: ClientAny) => provider.paramsInvalid[name] === true,
-							);
-							if (invalidParam !== undefined) {
-								candidate.__invalidParams = invalidParam;
-								break;
-							}
-						}
-					}
-					candidate.providers = serializeProviders(parsed);
+					candidate.providers = Array.isArray(parsed) ? cloneProviders(parsed) : parsed;
 				}
 				const cacheText = this.form.field(F.cache).text;
 				if (cacheText.trim() !== "") {
 					const parsed = tryParse(cacheText);
 					if (parsed === undefined) return undefined;
-					if (
-						parsed?.ttlSeconds !== undefined &&
-						String(parsed.ttlSeconds).trim() !== "" &&
-						!wholeNumber(parsed.ttlSeconds)
-					)
-						return undefined;
-					candidate.cache = serializeCache(parsed);
+					candidate.cache = parsed;
 				}
 				const enabledText = this.form.field(F.enabled).text;
 				if (enabledText.trim() !== "") {
@@ -819,12 +852,7 @@ window.__ModuleLoader__.load({
 			saveGuarded(actions: ClientAny): ClientAny {
 				if (this.disposed || this.form.saving) return;
 				const candidate = this.candidateSection();
-				this.validation =
-					candidate === undefined
-						? { key: "corruptDraft" }
-						: candidate.__invalidParams !== undefined
-							? { key: "corruptParam", params: { name: candidate.__invalidParams } }
-							: validateCandidate(candidate);
+				this.validation = candidate === undefined ? { key: "corruptDraft" } : validateCandidate(candidate);
 				if (this.validation !== undefined) {
 					this.form.failed = true;
 					this.form.publish();
@@ -1029,12 +1057,127 @@ window.__ModuleLoader__.load({
 				label: props.label,
 				hint: props.hint,
 				text: props.text,
-				numeric: props.numeric === true,
 				disabled: props.disabled,
 				overridden: false,
 				invalid: false,
 				invalidLabel: props.t("invalidNumber"),
 				onEdit: props.onEdit,
+			});
+		}
+		/** Preserve the settings field label, override badge, and reset around native controls. */
+		function NativeField({ id, label, hint, error, disabled, overridden, onReset, t, control }: ClientAny) {
+			const hintId = `${id}-hint`;
+			const errorId = `${id}-error`;
+			return jsxs("div", {
+				style: FIELD,
+				children: [
+					jsxs("div", {
+						style: ROW,
+						children: [
+							jsx("label", { htmlFor: id, style: FIELD_LABEL, children: label }),
+							overridden ? jsx(P.Tag, { tone: "neutral", children: t("overridden") }) : null,
+							overridden
+								? jsx(P.Button, {
+										type: "button",
+										variant: "ghost",
+										size: "sm",
+										disabled,
+										onClick: onReset,
+										children: t("reset"),
+									})
+								: null,
+						],
+					}),
+					control({
+						id,
+						disabled,
+						"aria-invalid": Boolean(error),
+						"aria-describedby": error ? `${hintId} ${errorId}` : hintId,
+						style: error ? { ...FIELD_INPUT, borderColor: "var(--dsw-alias-state-error-primary)" } : FIELD_INPUT,
+					}),
+					jsx("div", { id: hintId, style: HINT, children: hint }),
+					jsx("div", {
+						id: errorId,
+						role: "status",
+						style: error ? FIELD_ERROR : { position: "absolute" },
+						children: error,
+					}),
+				],
+			});
+		}
+		function IntegerField({ rule, text, onEdit, t, showErrors, ...field }: ClientAny) {
+			const [checked, setChecked] = React.useState(false);
+			const invalid = invalidIntegerDraft(text, rule);
+			const error = (checked || showErrors) && invalid ? t(rule.error) : undefined;
+			return jsx(NativeField, {
+				...field,
+				t,
+				error,
+				control: (attrs: ClientAny) =>
+					jsx("input", {
+						...attrs,
+						name: attrs.id,
+						type: "number",
+						inputMode: "numeric",
+						min: rule.min,
+						max: rule.max,
+						step: 1,
+						value: text === BAD_NUMBER_DRAFT ? "" : text,
+						onBlur: () => setChecked(true),
+						onInput: ({ currentTarget }: { currentTarget: HTMLInputElement }) => {
+							const draft = currentTarget.validity.badInput ? BAD_NUMBER_DRAFT : currentTarget.value;
+							setChecked(false);
+							onEdit(draft);
+						},
+					}),
+			});
+		}
+		function DefaultProviderField({ t, providers, field, disabled, onEdit, onReset }: ClientAny) {
+			const id = field.text.trim();
+			const value = field.overridden ? id : "";
+			const choices = new Map<string, string>();
+			for (const provider of providers) {
+				const id = provider.id.trim();
+				if (!id || choices.has(id)) continue;
+				const name = displayName(provider);
+				choices.set(id, provider.enabled === false ? t("defaultProviderOff", { name }) : name);
+			}
+			if (providers.length === 0) {
+				for (const [id, name] of Object.entries(BUILTIN_PROVIDER_NAMES)) {
+					choices.set(id, id === DEFAULT_PROVIDER_ID ? name : t("defaultProviderOff", { name }));
+				}
+			}
+			return jsx(NativeField, {
+				id: "um-ws-default-provider",
+				label: t("defaultProvider"),
+				hint: t("defaultProviderHint"),
+				disabled,
+				overridden: field.overridden,
+				onReset,
+				t,
+				control: (attrs: ClientAny) =>
+					jsxs("select", {
+						...attrs,
+						name: F.defaultProvider,
+						value,
+						onChange: ({ currentTarget }: { currentTarget: HTMLSelectElement }) => {
+							if (currentTarget.value === "") onReset();
+							else if (choices.has(currentTarget.value)) onEdit(currentTarget.value);
+						},
+						children: [
+							jsx("option", {
+								value: "",
+								children:
+									!field.overridden && choices.has(id)
+										? t("defaultProviderInheritedNamed", { name: choices.get(id) })
+										: t("defaultProviderInherited"),
+							}),
+							value && !choices.has(value)
+								? jsx("option", { value, disabled: true, children: t("defaultProviderMissing", { id: value }) })
+								: null,
+							...Array.from(choices, ([id, label]) => jsx("option", { value: id, children: label }, id)),
+						],
+					}),
 			});
 		}
 		/** A section heading with its one-line explanation and its framed content. */
@@ -1209,13 +1352,14 @@ window.__ModuleLoader__.load({
 						],
 						(strategy: ClientAny) => ({ keysStrategy: strategy }),
 					),
-					jsx(DraftField, {
+					jsx(IntegerField, {
 						t,
 						id: `um-ws-num-results-${provider.id}`,
 						label: t("numResults"),
 						hint: t("numResultsHint"),
 						text: String(provider.numResults ?? ""),
-						numeric: true,
+						rule: INTEGER.numResults,
+						showErrors: props.showErrors,
 						disabled,
 						onEdit: (text: ClientAny) => onChange({ numResults: text }),
 					}),
@@ -1311,13 +1455,14 @@ window.__ModuleLoader__.load({
 						hint: t("cacheEnabledHint"),
 						control: jsx(P.Switch, { checked: enabled, disabled, label: t("cacheEnabled"), onChange: onToggle }),
 					}),
-					jsx(DraftField, {
+					jsx(IntegerField, {
 						t,
 						id: "um-ws-cache-ttl",
 						label: t("cacheTtlSeconds"),
 						hint: t("cacheTtlSecondsHint"),
 						text: String(cache?.ttlSeconds ?? ""),
-						numeric: true,
+						rule: INTEGER.cacheTtlSeconds,
+						showErrors: props.showErrors,
 						disabled,
 						onEdit: onEditTtl,
 					}),
@@ -1376,6 +1521,7 @@ window.__ModuleLoader__.load({
 		//#region lib/types/client/UmWebSearchCard.js
 		/** The row's one-liner, which the Plugins page renders as the row description. */
 		function summaryText(state: ClientAny, t: ClientAny) {
+			if (state.enabled && state.providers.length === 0 && !state.providersIncompatible) return t("summaryBuiltins");
 			const served = state.providers.filter((provider: ClientAny) => provider.enabled !== false);
 			if (!state.enabled || served.length === 0) return t("summaryAllOff");
 			return t("summaryOrder", { order: served.map(displayName).join(" → "), n: state.concurrency.text });
@@ -1438,27 +1584,25 @@ window.__ModuleLoader__.load({
 				setOpenKey(ref);
 			};
 			const served = providers.filter((provider: ClientAny) => provider.enabled !== false);
+			const defaultId = state.defaultProvider.text.trim();
 			const warning =
-				served.length === 0
-					? "warnAllDisabled"
-					: providers.find((provider: ClientAny) => provider.id === state.defaultProvider.text)?.enabled === false
-						? "warnDefaultDisabled"
-						: undefined;
-			const sectionField = (
-				id: ClientAny,
-				field: ClientAny,
-				labelKey: ClientAny,
-				hintKey: ClientAny,
-				numeric: ClientAny = undefined,
-			) =>
-				jsx(P.SettingsValueField, {
+				providers.length === 0
+					? state.providersIncompatible
+						? undefined
+						: "builtinProvidersHint"
+					: served.length === 0
+						? "warnAllDisabled"
+						: providers.find((provider: ClientAny) => provider.id.trim() === defaultId)?.enabled === false
+							? "warnDefaultDisabled"
+							: undefined;
+			const sectionField = (id: string, field: "concurrency" | "sourceTimeoutSeconds", hintKey: string) =>
+				jsx(IntegerField, {
 					id,
-					label: t(labelKey),
+					t,
+					label: t(field),
 					hint: t(hintKey),
-					overriddenLabel: t("overridden"),
-					resetLabel: t("reset"),
-					invalidLabel: t("invalidNumber"),
-					numeric: numeric === true,
+					rule: INTEGER[field],
+					showErrors: state.validation?.key === INTEGER[field].error,
 					disabled,
 					...state[field],
 					onEdit: (text: ClientAny) => props.edit(F[field], text),
@@ -1504,18 +1648,20 @@ window.__ModuleLoader__.load({
 										onChange: (next: ClientAny) => props.edit(F.enabled, next ? "true" : "false"),
 									}),
 								}),
-								sectionField("um-ws-default-provider", "defaultProvider", "defaultProvider", "defaultProviderHint"),
-								sectionField("um-ws-concurrency", "concurrency", "concurrency", "concurrencyHint", true),
-								sectionField(
-									"um-ws-source-timeout",
-									"sourceTimeoutSeconds",
-									"sourceTimeoutSeconds",
-									"sourceTimeoutSecondsHint",
-									true,
-								),
+								jsx(DefaultProviderField, {
+									t,
+									providers,
+									field: state.defaultProvider,
+									disabled: disabled || state.providersIncompatible,
+									onEdit: (id: string) => props.edit(F.defaultProvider, id),
+									onReset: () => props.resetField(F.defaultProvider),
+								}),
+								sectionField("um-ws-concurrency", "concurrency", "concurrencyHint"),
+								sectionField("um-ws-source-timeout", "sourceTimeoutSeconds", "sourceTimeoutSecondsHint"),
 								jsx(CacheControls, {
 									t,
 									cache: state.cache,
+									showErrors: state.validation?.key === INTEGER.cacheTtlSeconds.error,
 									disabled,
 									onToggle: (next: ClientAny) => props.edit(F.cache, JSON.stringify({ ...state.cache, enabled: next })),
 									onEditTtl: (text: ClientAny) =>
@@ -1546,7 +1692,7 @@ window.__ModuleLoader__.load({
 											index,
 											count: providers.length,
 											disabled,
-											isDefault: provider.id === state.defaultProvider.text,
+											isDefault: provider.id.trim() === defaultId,
 											onToggle: (next: ClientAny) => patchProvider(provider.id, { enabled: next }),
 											onMove: (direction: ClientAny) => moveProvider(index, direction),
 											onConfigure: () => {
@@ -1607,6 +1753,7 @@ window.__ModuleLoader__.load({
 											children: jsx(ProviderDetails, {
 												t,
 												provider: active,
+												showErrors: state.validation?.key === "invalidProviderNumResults",
 												disabled,
 												keyDrafts,
 												credentials: state.credentials,
